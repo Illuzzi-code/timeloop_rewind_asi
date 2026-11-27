@@ -1,0 +1,13 @@
+# Fuerza el target x86 de GTA: San Andreas 1.0 US.
+# El toolchain se instala con: rustup target add i686-pc-windows-msvc
+[build]
+target = "i686-pc-windows-msvc"
+
+# El .asi se carga dentro de gta-sa.exe (32 bits), por eso NO se permite
+# compilar para el host x86_64 por accidente.
+[alias]
+build-asi = "build --release"
+
+[target.i686-pc-windows-msvc]
+# Sin información de depuración en el binario final; el .pdb se genera igualmente.
+rustflags = ["-C", "debuginfo=0"]
