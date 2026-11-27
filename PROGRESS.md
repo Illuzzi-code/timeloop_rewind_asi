@@ -25,6 +25,12 @@ loader ASI. El arranque queda registrado en `timeloop_status.log`.
 
 ## Verificacion
 
+El reporte más reciente sitúa el fallo en `CFont::RenderFontBuffer` y
+`__rwD3D9Im2DRenderIndexedPrimitive`, mientras se procesa el buffer de texto
+nativo. Se redujo el HUD visible a una sola línea corta por frame para limitar
+el texto encolado; los detalles siguen disponibles en `timeloop_status.log` y
+en la salida de depuración.
+
 Comandos exactos:
 
 ```powershell
@@ -39,5 +45,7 @@ Despues de ejecutar el juego se revisan:
 - `D:\Grand Theft Auto San Andreas\timeloop_status.log`
 - `D:\Grand Theft Auto San Andreas\timeloop_save.json`
 
-La prueba pendiente es confirmar que no aparece una nueva salida al crash a los
-10 segundos cuando inicia el vehiculo.
+La prueba pendiente es confirmar dentro del juego que el vaciado del buffer de
+fuentes no vuelve a provocar el crash. Si persiste, desactivar temporalmente
+el render CFont y mover el HUD a una fase segura de render será el siguiente
+paso de diagnóstico.
