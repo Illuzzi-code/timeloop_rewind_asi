@@ -30,6 +30,7 @@ pub struct HudDebug {
     prev_f9: bool,
     prev_f10: bool,
     hold_time: f32,
+    hold_fired: bool,
 }
 
 impl Default for HudDebug {
@@ -49,10 +50,12 @@ impl HudDebug {
             prev_f9: false,
             prev_f10: false,
             hold_time: 0.0,
+            hold_fired: false,
         }
     }
 
-    /// F9: pulso corto alterna el overlay; mantenerlo cicla la escala de tiempo.
+    /// F9: un toque (soltar antes de 350 ms) alterna el overlay; mantenerlo
+    /// pulsado cicla la escala de tiempo x1/x10/x30 sin ocultar el HUD.
     /// F10: reinicio forzado del ciclo.
     pub fn tick(&mut self, dt: f32, f9: bool, f10: bool) -> HudInput {
         let mut input = HudInput::None;
@@ -61,19 +64,25 @@ impl HudDebug {
             input = HudInput::ForceReset;
         }
 
-        if f9 && !self.prev_f9 {
-            self.visible = !self.visible;
-            self.hold_time = 0.0;
-            input = HudInput::ToggleOverlay;
-        } else if f9 {
-            self.hold_time += dt;
-            if self.hold_time >= 0.35 {
+        if f9 {
+            if !self.prev_f9 {
                 self.hold_time = 0.0;
-                self.scale_index = (self.scale_index + 1) % Self::SCALES.len();
-                input = HudInput::CycleScale(Self::SCALES[self.scale_index]);
+                self.hold_fired = false;
+            } else {
+                self.hold_time += dt;
+                if self.hold_time >= 0.35 && !self.hold_fired {
+                    self.hold_fired = true;
+                    self.scale_index = (self.scale_index + 1) % Self::SCALES.len();
+                    input = HudInput::CycleScale(Self::SCALES[self.scale_index]);
+                }
             }
         } else {
+            if self.prev_f9 && !self.hold_fired {
+                self.visible = !self.visible;
+                input = HudInput::ToggleOverlay;
+            }
             self.hold_time = 0.0;
+            self.hold_fired = false;
         }
 
         self.prev_f9 = f9;
@@ -101,25 +110,31 @@ impl HudDebug {
         self.scale_index = 0;
     }
 
+    /// `CFont::PrintString` trabaja en píxeles. No se llama a
+    /// `CFont::InitPerFrame` aquí: `CGame::Process` ya lo hace al inicio del
+    /// frame y volver a llamarlo borraría el texto que el propio juego acaba
+    /// de encolar (subtítulos, mensajes de misión, etc.).
     pub fn draw(&self, snap: &HudSnapshot) {
         if !self.visible {
             return;
         }
 
-        sdk::font_init_per_frame();
+        const X: f32 = 18.0;
+        const LINE: f32 = 20.0;
+
         sdk::set_text_scale(0.45, 0.85);
 
         sdk::set_text_color(255, 235, 120, 255);
         sdk::draw_text(
-            0.015,
-            0.02,
+            X,
+            18.0,
             &format!("TIMELOOP  CICLO {}  |  {}", snap.cycle, snap.clock),
         );
 
         sdk::set_text_color(200, 235, 255, 255);
         sdk::draw_text(
-            0.015,
-            0.055,
+            X,
+            18.0 + LINE,
             &format!(
                 "REWIND {:.1}s / 15.0s  [{}]  x{}",
                 snap.buffer_sec.clamp(0.0, 15.0),
@@ -130,22 +145,22 @@ impl HudDebug {
 
         sdk::set_text_color(180, 255, 180, 255);
         sdk::draw_text(
-            0.015,
-            0.09,
+            X,
+            18.0 + LINE * 2.0,
             &format!(
-                "EVENTOS {}/{}  PISTAS {}  F9 overlay/velocidad  F10 reset  R rebobinar",
+                "EVENTOS {}/{}  PISTAS {}  F9 overlay/vel  F10 reset  R rebobinar",
                 snap.active_events, snap.total_events, snap.clue_count
             ),
         );
 
         sdk::set_text_color(255, 200, 160, 255);
-        sdk::draw_text(0.015, 0.125, &snap.last_action);
+        sdk::draw_text(X, 18.0 + LINE * 3.0, &snap.last_action);
 
-        let mut y = 0.16;
-        for line in self.logs.iter().rev().take(4) {
+        let mut y = 112.0;
+        for line in self.logs.iter().rev().take(5) {
             sdk::set_text_color(220, 220, 220, 255);
-            sdk::draw_text(0.015, y, line);
-            y += 0.028;
+            sdk::draw_text(X, y, line);
+            y += LINE;
         }
     }
 }
