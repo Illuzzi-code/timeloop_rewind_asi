@@ -41,3 +41,14 @@ de trabajo del proceso) con las pistas descubiertas.
 
 > Requiere Ultimate ASI Loader y GTA SA **1.0 US sin Steam DRM parcheado**;
 > las direcciones son exclusivas de esa versión.
+
+## Estado actual
+
+- El HUD usa coordenadas nativas en píxeles y no llama a `CFont::InitPerFrame`
+  desde el render del plugin.
+- Los eventos intentan cargar los modelos de forma incremental y crean entidades
+  únicamente cuando el streaming confirma que están disponibles.
+- La limpieza elimina entidades mediante `CWorld::Remove` y los destructores o
+  funciones de población correspondientes.
+- Todo el progreso técnico, diagnóstico y próximos pasos se documenta en
+  [PROGRESS.md](PROGRESS.md).
