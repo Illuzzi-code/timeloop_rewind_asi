@@ -13,14 +13,9 @@ pub enum HudInput {
 #[derive(Debug, Clone)]
 pub struct HudSnapshot {
     pub clock: String,
-    pub buffer_sec: f32,
     pub state: &'static str,
     pub scale: f32,
     pub cycle: u32,
-    pub active_events: usize,
-    pub total_events: usize,
-    pub clue_count: usize,
-    pub last_action: String,
 }
 
 pub struct HudDebug {
@@ -119,48 +114,20 @@ impl HudDebug {
             return;
         }
 
-        const X: f32 = 18.0;
-        const LINE: f32 = 20.0;
-
+        // Keep the queued native font buffer small; the game may flush it
+        // while Process is still running, before the normal render phase.
         sdk::set_text_scale(0.45, 0.85);
-
         sdk::set_text_color(255, 235, 120, 255);
         sdk::draw_text(
-            X,
             18.0,
-            &format!("TIMELOOP  CICLO {}  |  {}", snap.cycle, snap.clock),
-        );
-
-        sdk::set_text_color(200, 235, 255, 255);
-        sdk::draw_text(
-            X,
-            18.0 + LINE,
+            18.0,
             &format!(
-                "REWIND {:.1}s / 15.0s  [{}]  x{}",
-                snap.buffer_sec.clamp(0.0, 15.0),
+                "TIMELOOP C{} {} {} x{}",
+                snap.cycle,
+                snap.clock,
                 snap.state,
                 snap.scale as u32
             ),
         );
-
-        sdk::set_text_color(180, 255, 180, 255);
-        sdk::draw_text(
-            X,
-            18.0 + LINE * 2.0,
-            &format!(
-                "EVENTOS {}/{}  PISTAS {}  F9 overlay/vel  F10 reset  R rebobinar",
-                snap.active_events, snap.total_events, snap.clue_count
-            ),
-        );
-
-        sdk::set_text_color(255, 200, 160, 255);
-        sdk::draw_text(X, 18.0 + LINE * 3.0, &snap.last_action);
-
-        let mut y = 112.0;
-        for line in self.logs.iter().rev().take(5) {
-            sdk::set_text_color(220, 220, 220, 255);
-            sdk::draw_text(X, y, line);
-            y += LINE;
-        }
     }
 }
