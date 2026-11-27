@@ -22,7 +22,7 @@ para `i686-pc-windows-msvc` y cargado por **Ultimate ASI Loader**.
 
 | Tecla | Acción |
 | --- | --- |
-| `R` (mantener) | Rebobinado táctico: consume snapshots hacia atrás y congela el reloj |
+| `R` (pulsar) | Rebobina automáticamente hasta 15 s a velocidad 5x; mantenerla continúa el rebobinado |
 | `F9` | Alterna overlay; al mantenerlo pulsado cicla `time_scale` x1/x10/x30 |
 | `F10` | Fuerza reinicio del ciclo y volcado de eventos/pistas en consola y HUD |
 
@@ -52,3 +52,6 @@ de trabajo del proceso) con las pistas descubiertas.
   funciones de población correspondientes.
 - Todo el progreso técnico, diagnóstico y próximos pasos se documenta en
   [PROGRESS.md](PROGRESS.md).
+- El rebobinado restaura al jugador y las entidades del demo (vehículo y NPC);
+  aún no rebobina de forma general todos los vehículos, peatones, balas o
+  explosiones del juego.

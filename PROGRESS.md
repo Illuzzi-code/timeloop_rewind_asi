@@ -31,6 +31,19 @@ nativo. Se redujo el HUD visible a una sola línea corta por frame para limitar
 el texto encolado; los detalles siguen disponibles en `timeloop_status.log` y
 en la salida de depuración.
 
+Un segundo crash reportó `CPopulation::AddPed` al crear el NPC en
+`2740,-1190,8`, mientras el vehículo del demo estaba cerca de
+`2498,-1661,14`. Para no invocar el creador de peds fuera del área activa, el
+NPC ahora aparece junto al jugador. El rebobinado también tenía dos problemas:
+una pulsación corta consumía sólo un snapshot y el evento seguía moviendo el
+vehículo hacia delante. Una pulsación de `R` ahora activa una ráfaga de hasta
+15 s a velocidad 5x, congela las actualizaciones de eventos y restaura la
+posición/velocidad del vehículo y NPC del demo junto al jugador.
+
+Esta versión no pretende rebobinar todavía todo el mundo de GTA SA: tráfico
+aleatorio, peatones ajenos al demo, proyectiles y explosiones requieren un
+sistema de captura/creación/destrucción del mundo independiente.
+
 Comandos exactos:
 
 ```powershell
