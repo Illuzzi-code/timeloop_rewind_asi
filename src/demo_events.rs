@@ -1,4 +1,7 @@
 //! Eventos de demostración: coche objetivo y contacto en el puerto.
+//!
+//! El modelo se pide al streaming y la entidad se crea en cuanto está cargada.
+//! Si aún no lo está, `on_update` reintenta cada frame sin bloquear el juego.
 
 use crate::sa_sdk as sdk;
 use crate::sa_sdk::{EntityHandle, CVector};
@@ -41,59 +44,70 @@ impl DemoEvents {
         }
     }
 
+    fn try_spawn_vehicle(&mut self, player_pos: [f32; 3]) -> DemoUpdate {
+        if self.vehicle.is_some() {
+            return DemoUpdate::default();
+        }
+        let spawn = [
+            player_pos[0] + 6.0,
+            player_pos[1] + 6.0,
+            player_pos[2] + 1.0,
+        ];
+        self.vehicle = sdk::spawn_vehicle(sdk::MODEL_INFERNUS, spawn);
+        if self.vehicle.is_some() {
+            DemoUpdate {
+                message: Some("[DEMO] Vehiculo objetivo disponible".to_owned()),
+                clue_unlocked: false,
+            }
+        } else {
+            DemoUpdate::default()
+        }
+    }
+
+    fn try_spawn_npc(&mut self) -> DemoUpdate {
+        if self.npc.is_some() {
+            return DemoUpdate::default();
+        }
+        self.npc = sdk::spawn_ped(sdk::MODEL_MALE01, self.port_point);
+        if self.npc.is_some() {
+            DemoUpdate {
+                message: Some("[DEMO] Contacto en el puerto (acercate)".to_owned()),
+                clue_unlocked: false,
+            }
+        } else {
+            DemoUpdate::default()
+        }
+    }
+
     pub fn on_start(&mut self, id: u32, player_pos: [f32; 3]) -> DemoUpdate {
         match id {
             EVENT_VEHICLE => {
-                if self.vehicle.is_none() {
-                    let spawn = [
-                        player_pos[0] + 6.0,
-                        player_pos[1] + 6.0,
-                        player_pos[2] + 1.0,
-                    ];
-                    self.vehicle = sdk::spawn_vehicle(sdk::MODEL_INFERNUS, spawn);
-                    self.vehicle_delivered = false;
-                    return DemoUpdate {
-                        message: Some(
-                            if self.vehicle.is_some() {
-                                "[DEMO] Vehículo objetivo disponible".to_owned()
-                            } else {
-                                "[DEMO] No se pudo cargar el modelo del vehículo".to_owned()
-                            },
-                        ),
-                        clue_unlocked: false,
-                    };
+                self.vehicle_delivered = false;
+                let mut out = self.try_spawn_vehicle(player_pos);
+                if out.message.is_none() {
+                    out.message = Some("[DEMO] Cargando modelo del vehiculo...".to_owned());
                 }
+                out
             }
             EVENT_NPC => {
-                if self.npc.is_none() {
-                    self.npc = sdk::spawn_ped(sdk::MODEL_MALE01, self.port_point);
-                    self.npc_contacted = false;
-                    return DemoUpdate {
-                        message: Some(
-                            if self.npc.is_some() {
-                                "[DEMO] Contacto en el puerto (acércate)".to_owned()
-                            } else {
-                                "[DEMO] No se pudo cargar el modelo del NPC".to_owned()
-                            },
-                        ),
-                        clue_unlocked: false,
-                    };
+                self.npc_contacted = false;
+                let mut out = self.try_spawn_npc();
+                if out.message.is_none() {
+                    out.message = Some("[DEMO] Cargando modelo del NPC...".to_owned());
                 }
+                out
             }
-            _ => {}
+            _ => DemoUpdate::default(),
         }
-        DemoUpdate::default()
     }
 
-    pub fn on_update(
-        &mut self,
-        id: u32,
-        dt: f32,
-        player_pos: [f32; 3],
-    ) -> DemoUpdate {
+    pub fn on_update(&mut self, id: u32, dt: f32, player_pos: [f32; 3]) -> DemoUpdate {
         let mut out = DemoUpdate::default();
         match id {
             EVENT_VEHICLE => {
+                if self.vehicle.is_none() {
+                    out = self.try_spawn_vehicle(player_pos);
+                }
                 if let Some(veh) = self.vehicle {
                     if !self.vehicle_delivered {
                         let pos = sdk::handle_position(veh);
@@ -118,6 +132,9 @@ impl DemoEvents {
                 }
             }
             EVENT_NPC => {
+                if self.npc.is_none() {
+                    out = self.try_spawn_npc();
+                }
                 if let Some(npc) = self.npc {
                     if !self.npc_contacted {
                         let pos = sdk::handle_position(npc);
@@ -130,7 +147,7 @@ impl DemoEvents {
                             self.npc_contacted = true;
                             out.clue_unlocked = true;
                             out.message =
-                                Some("[DEMO] Pista desbloqueada: código del puerto".to_owned());
+                                Some("[DEMO] Pista desbloqueada: codigo del puerto".to_owned());
                         }
                     }
                 }
