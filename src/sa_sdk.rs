@@ -120,6 +120,11 @@ pub const ADDR_VEHICLE_DELETE: usize = 0x6E2D90; // void CVehicle::operator dele
 pub const ADDR_AUTOMOBILE_CTOR: usize = 0x6B0A90; // void CAutomobile::CAutomobile(int32, uint8, bool)
 pub const ADDR_PLACEABLE_SET_POSN: usize = 0x420B80; // void CPlaceable::SetPosn(float, float, float)
 
+// Creación/borrado de alto nivel (idéntico a lo que usan los scripts del juego).
+pub const ADDR_CARCTRL_CREATE_CAR_FOR_SCRIPT: usize = 0x431F80; // CVehicle* CCarCtrl::CreateCarForScript(int32, CVector, bool)
+pub const ADDR_CPOPULATION_ADD_PED: usize = 0x612710; // CPed* CPopulation::AddPed(ePedType, eModelID, const CVector&, bool)
+pub const ADDR_CPOPULATION_REMOVE_PED: usize = 0x610F20; // void CPopulation::RemovePed(CPed*)
+
 pub const ADDR_FONT_SET_SCALE: usize = 0x719380; // void CFont::SetScale(float, float)
 pub const ADDR_FONT_SET_COLOR: usize = 0x719430; // void CFont::SetColor(CRGBA)
 pub const ADDR_FONT_INIT_PER_FRAME: usize = 0x719800; // void CFont::InitPerFrame()
@@ -144,34 +149,46 @@ pub const STREAMING_MISSION_REQUIRED: i32 = 0x4;
 pub const STREAMING_KEEP_IN_MEMORY: i32 = 0x8;
 pub const STREAMING_MISSION_FLAGS: i32 = STREAMING_MISSION_REQUIRED | STREAMING_KEEP_IN_MEMORY;
 
-// Tipos de entidad usados por el demo
-pub const PED_TYPE_CIVILIAN: u32 = 3;
-pub const VEHICLE_CREATED_BY_MISSION: u32 = 3;
+// Tipos de entidad usados por el demo (gta-reversed: ePedType / eVehicleCreatedBy)
+pub const PED_TYPE_CIVMALE: u32 = 1;
+pub const VEHICLE_CREATED_BY_MISSION: u32 = 2;
 pub const MODEL_INFERNUS: i32 = 401;
 pub const MODEL_MALE01: i32 = 7;
 
 // ---------------------------------------------------------------------------
 // Shims para funciones miembro __thiscall de MSVC x86
 // ---------------------------------------------------------------------------
-// En x86, `this` va en ECX y el resto de argumentos en la pila (de derecha a
-// izquierda). Rust no tiene ABI `thiscall`, así que se hace con asm explícito.
-// Se usa EAX para la dirección, ECX para `this` y EDX/ESI/EDI para los args.
+// En x86 MSVC, `__thiscall` pasa `this` en ECX y el resto de argumentos en la
+// pila (de derecha a izquierda), pero **el destinatario limpia la pila** (como
+// `__stdcall`). Por eso NO se hace `add esp, N` tras el `call`: el `ret N` del
+// juego ya restaura la pila y añadirlo la corrompería.
+//
+// `clobber_abi("C")` marca EAX/ECX/EDX, los XMM, la memoria y los flags como
+// modificados por la llamada; sin ello LLVM podría mantener valores vivos en
+// registros volátiles y el juego los destruiría. La dirección va en EBX
+// (callee-saved) para que `mov ecx, this` no la sobrescriba.
 
 #[inline(never)]
 unsafe fn thiscall0(addr: usize, this: *mut c_void) {
-    // `this` ya está fijado en ECX por el operando explícito.
-    asm!("call eax", in("ecx") this, in("eax") addr);
+    asm!(
+        "mov ecx, {this}",
+        "call ebx",
+        this = in(reg) this,
+        in("ebx") addr,
+        clobber_abi("C"),
+    );
 }
 
 #[inline(never)]
 unsafe fn thiscall1(addr: usize, this: *mut c_void, a: u32) {
     asm!(
         "push {a}",
-        "call eax",
-        "add esp, 4",
+        "mov ecx, {this}",
+        "call ebx",
         a = in(reg) a,
-        in("ecx") this,
-        in("eax") addr,
+        this = in(reg) this,
+        in("ebx") addr,
+        clobber_abi("C"),
     );
 }
 
@@ -180,12 +197,13 @@ unsafe fn thiscall2(addr: usize, this: *mut c_void, a: u32, b: u32) {
     asm!(
         "push {b}",
         "push {a}",
-        "call eax",
-        "add esp, 8",
+        "mov ecx, {this}",
+        "call ebx",
         a = in(reg) a,
         b = in(reg) b,
-        in("ecx") this,
-        in("eax") addr,
+        this = in(reg) this,
+        in("ebx") addr,
+        clobber_abi("C"),
     );
 }
 
@@ -195,13 +213,14 @@ unsafe fn thiscall3(addr: usize, this: *mut c_void, a: u32, b: u32, c: u32) {
         "push {c}",
         "push {b}",
         "push {a}",
-        "call eax",
-        "add esp, 12",
+        "mov ecx, {this}",
+        "call ebx",
         a = in(reg) a,
         b = in(reg) b,
         c = in(reg) c,
-        in("ecx") this,
-        in("eax") addr,
+        this = in(reg) this,
+        in("ebx") addr,
+        clobber_abi("C"),
     );
 }
 
@@ -227,6 +246,50 @@ unsafe fn cdecl2(addr: usize, a: u32, b: u32) {
 unsafe fn cdecl1_ret<T>(addr: usize, a: u32) -> T {
     let f: unsafe extern "C" fn(u32) -> T = std::mem::transmute(addr);
     f(a)
+}
+
+#[inline(always)]
+unsafe fn cdecl4_ret<T>(addr: usize, a: u32, b: u32, c: u32, d: u32) -> T {
+    let f: unsafe extern "C" fn(u32, u32, u32, u32) -> T = std::mem::transmute(addr);
+    f(a, b, c, d)
+}
+
+/// `CCarCtrl::CreateCarForScript(int32 model, CVector pos, bool cleanup)`.
+///
+/// `CVector` (12 bytes) se pasa **por valor** en la pila. En i686 MSVC el orden
+/// de empuje es de derecha a izquierda: `cleanup`, `pos.z`, `pos.y`, `pos.x`,
+/// `model`. El llamador limpia 20 bytes (`cdecl`). Se construye el marco a mano
+/// para no depender de cómo baje Rust un agregado por valor.
+#[inline(never)]
+unsafe fn cdecl_model_vec3(addr: usize, model: u32, pos: [f32; 3], flag: u32) -> *mut c_void {
+    let ret: *mut c_void;
+    asm!(
+        "push {flag}",
+        "push {z}",
+        "push {y}",
+        "push {x}",
+        "push {model}",
+        "call ebx",
+        "add esp, 20",
+        flag = in(reg) flag,
+        z = in(reg) pos[2].to_bits(),
+        y = in(reg) pos[1].to_bits(),
+        x = in(reg) pos[0].to_bits(),
+        model = in(reg) model,
+        in("ebx") addr,
+        lateout("eax") ret,
+        lateout("ecx") _,
+        lateout("edx") _,
+        lateout("xmm0") _,
+        lateout("xmm1") _,
+        lateout("xmm2") _,
+        lateout("xmm3") _,
+        lateout("xmm4") _,
+        lateout("xmm5") _,
+        lateout("xmm6") _,
+        lateout("xmm7") _,
+    );
+    ret
 }
 
 // ---------------------------------------------------------------------------
@@ -478,29 +541,30 @@ pub fn world_remove(ptr: *mut c_void) {
     }
 }
 
+/// Pide el modelo (idempotente) y lo crea sólo cuando el streaming ya lo tiene
+/// cargado. Si aún no está listo devuelve `None`; el demo reintenta cada frame.
+/// No se fuerza `LoadAllRequestedModels` para no bloquear el hilo principal.
 pub fn spawn_vehicle(model: i32, pos: [f32; 3]) -> Option<EntityHandle> {
     request_model(model);
-    load_requested_models();
     if !has_model_loaded(model) {
         return None;
     }
-    let mem = unsafe { cdecl1_ret::<*mut c_void>(ADDR_VEHICLE_NEW, 0x1000) };
+    status_log(&format!(
+        "spawn_vehicle: modelo {} cargado, creando en {:.1},{:.1},{:.1}",
+        model, pos[0], pos[1], pos[2]
+    ));
+    let mem = unsafe {
+        cdecl_model_vec3(
+            ADDR_CARCTRL_CREATE_CAR_FOR_SCRIPT,
+            model as u32,
+            pos,
+            0,
+        )
+    };
+    status_log(&format!("spawn_vehicle: resultado {:?}", mem));
     if mem.is_null() {
         return None;
     }
-    unsafe {
-        thiscall3(
-            ADDR_AUTOMOBILE_CTOR,
-            mem,
-            model as u32,
-            VEHICLE_CREATED_BY_MISSION,
-            1,
-        );
-    }
-    set_model_index(mem, model);
-    set_entity_position(mem, pos);
-    set_entity_velocity(mem, [0.0; 3]);
-    world_add(mem);
     Some(EntityHandle {
         ptr: mem as usize,
         kind: EntityKind::Vehicle,
@@ -510,25 +574,26 @@ pub fn spawn_vehicle(model: i32, pos: [f32; 3]) -> Option<EntityHandle> {
 
 pub fn spawn_ped(model: i32, pos: [f32; 3]) -> Option<EntityHandle> {
     request_model(model);
-    load_requested_models();
     if !has_model_loaded(model) {
         return None;
     }
-    let mem = unsafe { cdecl1_ret::<*mut c_void>(ADDR_PED_NEW, 0x79C) };
+    status_log(&format!(
+        "spawn_ped: modelo {} cargado, creando en {:.1},{:.1},{:.1}",
+        model, pos[0], pos[1], pos[2]
+    ));
+    let mem = unsafe {
+        cdecl4_ret::<*mut c_void>(
+            ADDR_CPOPULATION_ADD_PED,
+            PED_TYPE_CIVMALE,
+            model as u32,
+            pos.as_ptr() as u32,
+            0,
+        )
+    };
+    status_log(&format!("spawn_ped: resultado {:?}", mem));
     if mem.is_null() {
         return None;
     }
-    unsafe {
-        thiscall2(
-            ADDR_CIVILIAN_PED_CTOR,
-            mem,
-            PED_TYPE_CIVILIAN,
-            model as u32,
-        );
-    }
-    set_model_index(mem, model);
-    set_entity_position(mem, pos);
-    world_add(mem);
     Some(EntityHandle {
         ptr: mem as usize,
         kind: EntityKind::Ped,
@@ -540,13 +605,29 @@ pub fn delete_entity(handle: EntityHandle) {
     if handle.is_null() {
         return;
     }
-    world_remove(handle.ptr as *mut c_void);
-    unsafe {
-        let dtor = match handle.kind {
-            EntityKind::Ped => ADDR_PED_DELETE,
-            EntityKind::Vehicle => ADDR_VEHICLE_DELETE,
-        };
-        cdecl1(dtor, handle.ptr as u32);
+    status_log(&format!(
+        "delete_entity: {:?} model={} ptr={:#x}",
+        handle.kind, handle.model, handle.ptr
+    ));
+    match handle.kind {
+        // `CPopulation::RemovePed` hace `CWorld::Remove(ped); delete ped;`.
+        EntityKind::Ped => unsafe {
+            cdecl1(ADDR_CPOPULATION_REMOVE_PED, handle.ptr as u32);
+        },
+        // Para vehículos: sacarlos del mundo y llamar al destructor virtual
+        // (slot 0 de la vtable = scalar deleting destructor, flags=1 → libera
+        // el slot del pool). Igual que `CWorld::Remove(veh); delete veh;`.
+        EntityKind::Vehicle => {
+            let ptr = handle.ptr as *mut c_void;
+            world_remove(ptr);
+            unsafe {
+                let vtable = *(ptr as *const *const usize);
+                let deleting_dtor = *vtable;
+                if deleting_dtor != 0 {
+                    thiscall1(deleting_dtor, ptr, 1);
+                }
+            }
+        }
     }
     mark_model_deletable(handle.model);
 }
@@ -557,13 +638,6 @@ pub fn set_game_clock(hours: u8, minutes: u8, seconds: u16) {
         *(ADDR_CLOCK_SECONDS as *mut u16) = seconds;
         *(ADDR_CLOCK_MINUTES as *mut u8) = minutes;
         *(ADDR_CLOCK_HOURS as *mut u8) = hours;
-    }
-}
-
-/// Congela el avance natural del reloj (el plugin lo escribe cada frame).
-pub fn freeze_natural_clock(frozen: bool) {
-    unsafe {
-        *(ADDR_CLOCK_MS_PER_MINUTE as *mut u32) = if frozen { u32::MAX } else { 25_000 };
     }
 }
 
@@ -592,18 +666,17 @@ pub fn set_text_color(r: u8, g: u8, b: u8, a: u8) {
     }
 }
 
-pub fn font_init_per_frame() {
-    unsafe {
-        cdecl0(ADDR_FONT_INIT_PER_FRAME);
-    }
-}
-
+/// `CFont::PrintString` usa coordenadas en **píxeles** (no 0.0..1.0) y la
+/// tabla de glifos del juego no es UTF-8: cualquier byte >= 0x80 se sustituye
+/// por `?` para no dibujar símbolos corruptos.
 pub fn draw_text(x: f32, y: f32, text: &str) {
     if text.is_empty() {
         return;
     }
     let mut bytes = Vec::with_capacity(text.len() + 1);
-    bytes.extend_from_slice(text.as_bytes());
+    for &b in text.as_bytes() {
+        bytes.push(if b < 0x80 { b } else { b'?' });
+    }
     bytes.push(0);
     unsafe {
         let f: unsafe extern "C" fn(f32, f32, *const c_char) =
