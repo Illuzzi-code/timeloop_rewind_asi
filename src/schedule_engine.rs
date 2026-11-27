@@ -115,6 +115,18 @@ impl ScheduleEngine {
         }
     }
 
+    pub fn seek(&mut self, now: f32) {
+        for ev in &mut self.events {
+            ev.state = if now < ev.start_sec {
+                EventState::Pending
+            } else if now < ev.end_sec {
+                EventState::Active
+            } else {
+                EventState::Completed
+            };
+        }
+    }
+
     pub fn state(&self, id: u32) -> EventState {
         self.events
             .iter()

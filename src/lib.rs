@@ -70,6 +70,8 @@ struct Engine {
     last_tick: Option<Instant>,
     last_action: String,
     tick_counter: u64,
+    prev_r: bool,
+    rewind_auto_remaining: f32,
 }
 
 impl Engine {
@@ -106,6 +108,8 @@ impl Engine {
             last_tick: None,
             last_action: "Sistema listo".to_owned(),
             tick_counter: 0,
+            prev_r: false,
+            rewind_auto_remaining: 0.0,
         };
 
         // No se toca `CClock::ms_nMillisecondsPerGameMinute`: el reloj se
@@ -269,6 +273,11 @@ impl Engine {
         let key_r = sdk::key_down(VK_R);
         let key_f9 = sdk::key_down(VK_F9);
         let key_f10 = sdk::key_down(VK_F10);
+        if key_r && !self.prev_r && !self.rewind.is_empty() {
+            self.rewind_auto_remaining =
+                RewindEngine::WINDOW / RewindEngine::REWIND_SPEED;
+        }
+        self.prev_r = key_r;
 
         match self.hud.tick(dt, key_f9, key_f10) {
             HudInput::ToggleOverlay => {}
@@ -285,23 +294,29 @@ impl Engine {
             player_pos: pos,
             player_vel: vel,
             player_health: health,
-            vehicle_pos: self.demo.vehicle_position(),
+            vehicle: self.demo.vehicle_snapshot(),
+            npc: self.demo.npc_snapshot(),
             clock_sec: self.loop_manager.elapsed(),
             tick: self.tick_counter,
         };
 
-        let rewound = if let Some(old) = self.rewind.tick(dt, snapshot, key_r && !self.fade.pending)
-        {
+        let rewind_requested =
+            (key_r || self.rewind_auto_remaining > 0.0) && !self.fade.pending;
+        let rewound = if let Some(old) = self.rewind.tick(dt, snapshot, rewind_requested) {
             if let Some(p) = ped {
                 sdk::set_entity_position(p, old.player_pos);
                 sdk::set_entity_velocity(p, old.player_vel);
                 sdk::set_player_health(old.player_health);
             }
+            self.demo.rewind_to(old.vehicle, old.npc, old.player_pos);
             self.set_action(format!("Rebobinando ... t{}", old.tick));
             true
         } else {
             false
         };
+        if rewind_requested && self.rewind_auto_remaining > 0.0 {
+            self.rewind_auto_remaining = (self.rewind_auto_remaining - dt).max(0.0);
+        }
 
         self.loop_manager.set_frozen(rewound);
         let expired = if rewound {
@@ -319,7 +334,7 @@ impl Engine {
             self.request_reset();
         }
 
-        if !self.fade.pending {
+        if !self.fade.pending && !rewound {
             let transitions = self.schedule.tick(self.loop_manager.elapsed(), expired);
             self.handle_transitions(transitions, dt, pos);
         }

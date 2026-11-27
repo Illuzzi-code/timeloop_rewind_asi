@@ -5,6 +5,7 @@
 
 use crate::sa_sdk as sdk;
 use crate::sa_sdk::{EntityHandle, CVector};
+use crate::rewind_engine::EntitySnapshot;
 
 pub const EVENT_VEHICLE: u32 = 1; // 10 s .. 90 s
 pub const EVENT_NPC: u32 = 2;     // 20 s .. 60 s
@@ -20,7 +21,6 @@ pub struct DemoEvents {
     vehicle: Option<EntityHandle>,
     npc: Option<EntityHandle>,
     delivery_point: [f32; 3],
-    port_point: [f32; 3],
     vehicle_delivered: bool,
     npc_contacted: bool,
 }
@@ -38,7 +38,6 @@ impl DemoEvents {
             npc: None,
             // Vecino del puerto de Los Santos.
             delivery_point: [2728.0, -1205.0, 8.0],
-            port_point: [2740.0, -1190.0, 8.0],
             vehicle_delivered: false,
             npc_contacted: false,
         }
@@ -64,14 +63,19 @@ impl DemoEvents {
         }
     }
 
-    fn try_spawn_npc(&mut self) -> DemoUpdate {
+    fn try_spawn_npc(&mut self, player_pos: [f32; 3]) -> DemoUpdate {
         if self.npc.is_some() {
             return DemoUpdate::default();
         }
-        self.npc = sdk::spawn_ped(sdk::MODEL_MALE01, self.port_point);
+        let spawn = [
+            player_pos[0] + 2.5,
+            player_pos[1] + 2.5,
+            player_pos[2] + 0.2,
+        ];
+        self.npc = sdk::spawn_ped(sdk::MODEL_MALE01, spawn);
         if self.npc.is_some() {
             DemoUpdate {
-                message: Some("[DEMO] Contacto en el puerto (acercate)".to_owned()),
+                message: Some("[DEMO] Contacto cercano (acercate)".to_owned()),
                 clue_unlocked: false,
             }
         } else {
@@ -91,7 +95,7 @@ impl DemoEvents {
             }
             EVENT_NPC => {
                 self.npc_contacted = false;
-                let mut out = self.try_spawn_npc();
+                let mut out = self.try_spawn_npc(player_pos);
                 if out.message.is_none() {
                     out.message = Some("[DEMO] Cargando modelo del NPC...".to_owned());
                 }
@@ -133,7 +137,7 @@ impl DemoEvents {
             }
             EVENT_NPC => {
                 if self.npc.is_none() {
-                    out = self.try_spawn_npc();
+                    out = self.try_spawn_npc(player_pos);
                 }
                 if let Some(npc) = self.npc {
                     if !self.npc_contacted {
@@ -189,6 +193,65 @@ impl DemoEvents {
         self.vehicle.map(sdk::handle_position)
     }
 
+    pub fn vehicle_snapshot(&self) -> Option<EntitySnapshot> {
+        self.vehicle.map(|handle| EntitySnapshot {
+            position: sdk::handle_position(handle),
+            velocity: sdk::handle_velocity(handle),
+        })
+    }
+
+    pub fn npc_snapshot(&self) -> Option<EntitySnapshot> {
+        self.npc.map(|handle| EntitySnapshot {
+            position: sdk::handle_position(handle),
+            velocity: sdk::handle_velocity(handle),
+        })
+    }
+
+    pub fn rewind_to(
+        &mut self,
+        vehicle_snapshot: Option<EntitySnapshot>,
+        npc_snapshot: Option<EntitySnapshot>,
+        player_pos: [f32; 3],
+    ) {
+        match vehicle_snapshot {
+            Some(snapshot) => {
+                if self.vehicle.is_none()
+                    && distance_squared(player_pos, snapshot.position) <= 100.0 * 100.0
+                {
+                    self.vehicle = sdk::spawn_vehicle(sdk::MODEL_INFERNUS, snapshot.position);
+                }
+                if let Some(vehicle) = self.vehicle {
+                    sdk::handle_set_position(vehicle, snapshot.position);
+                    sdk::handle_set_velocity(vehicle, snapshot.velocity);
+                }
+            }
+            None => {
+                if let Some(vehicle) = self.vehicle.take() {
+                    sdk::delete_entity(vehicle);
+                }
+            }
+        }
+
+        match npc_snapshot {
+            Some(snapshot) => {
+                if self.npc.is_none()
+                    && distance_squared(player_pos, snapshot.position) <= 100.0 * 100.0
+                {
+                    self.npc = sdk::spawn_ped(sdk::MODEL_MALE01, snapshot.position);
+                }
+                if let Some(npc) = self.npc {
+                    sdk::handle_set_position(npc, snapshot.position);
+                    sdk::handle_set_velocity(npc, snapshot.velocity);
+                }
+            }
+            None => {
+                if let Some(npc) = self.npc.take() {
+                    sdk::delete_entity(npc);
+                }
+            }
+        }
+    }
+
     pub fn vehicle_alive(&self) -> bool {
         self.vehicle.map(|h| !h.is_null()).unwrap_or(false)
     }
@@ -196,4 +259,11 @@ impl DemoEvents {
     pub fn npc_alive(&self) -> bool {
         self.npc.map(|h| !h.is_null()).unwrap_or(false)
     }
+}
+
+fn distance_squared(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let dx = a[0] - b[0];
+    let dy = a[1] - b[1];
+    let dz = a[2] - b[2];
+    dx * dx + dy * dy + dz * dz
 }

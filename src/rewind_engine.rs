@@ -7,9 +7,18 @@ pub struct Snapshot {
     pub player_pos: [f32; 3],
     pub player_vel: [f32; 3],
     pub player_health: f32,
-    pub vehicle_pos: Option<[f32; 3]>,
+    pub vehicle: Option<EntitySnapshot>,
+    pub npc: Option<EntitySnapshot>,
+    pub vehicle_delivered: bool,
+    pub npc_contacted: bool,
     pub clock_sec: f32,
     pub tick: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EntitySnapshot {
+    pub position: [f32; 3],
+    pub velocity: [f32; 3],
 }
 
 pub struct RewindEngine {
@@ -31,6 +40,7 @@ impl RewindEngine {
     pub const INTERVAL: f32 = 0.05; // 50 ms
     pub const WINDOW: f32 = 15.0;   // 15 s
     pub const CAPACITY: usize = (Self::WINDOW / Self::INTERVAL) as usize; // 300
+    pub const REWIND_SPEED: f32 = 5.0;
 
     pub fn new() -> Self {
         Self {
@@ -43,18 +53,22 @@ impl RewindEngine {
         }
     }
 
-    /// Registra un snapshot cada 50 ms. Devuelve `Some(snapshot)` cuando tecla
-    /// `R` está pulsada: el snapshot más reciente del buffer, consumido en
-    /// orden inverso (el jugador retrocede paso a paso).
+    /// Registra un snapshot cada 50 ms. Al rebobinar consume snapshots en orden
+    /// inverso y no vuelve a grabar si el buffer ya llegó al inicio.
     pub fn tick(&mut self, dt: f32, snapshot: Snapshot, rewind_held: bool) -> Option<Snapshot> {
         self.cooldown = (self.cooldown - dt.max(0.0)).max(0.0);
 
-        if rewind_held && self.cooldown <= 0.0 && !self.buffer.is_empty() {
+        if rewind_held {
+            if self.cooldown > 0.0 || self.buffer.is_empty() {
+                self.active = false;
+                self.accumulator = 0.0;
+                return None;
+            }
             if !self.active {
                 self.active = true;
                 self.accumulator = Self::INTERVAL;
             }
-            self.accumulator += dt.max(0.0);
+            self.accumulator += dt.max(0.0) * Self::REWIND_SPEED;
             let mut result = None;
             while self.accumulator >= Self::INTERVAL {
                 self.accumulator -= Self::INTERVAL;
@@ -122,5 +136,39 @@ impl RewindEngine {
 
     pub fn consumed_count(&self) -> usize {
         self.consumed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RewindEngine, Snapshot};
+
+    fn snapshot(tick: u64) -> Snapshot {
+        Snapshot {
+            tick,
+            ..Snapshot::default()
+        }
+    }
+
+    #[test]
+    fn rewind_advances_backwards_at_accelerated_rate() {
+        let mut rewind = RewindEngine::new();
+        for tick in 0..20 {
+            rewind.tick(0.05, snapshot(tick), false);
+        }
+
+        let restored = rewind.tick(0.05, snapshot(20), true).unwrap();
+        assert!(restored.tick < 19);
+    }
+
+    #[test]
+    fn rewind_does_not_record_new_snapshots_after_buffer_is_empty() {
+        let mut rewind = RewindEngine::new();
+        rewind.tick(0.05, snapshot(1), false);
+        rewind.tick(0.05, snapshot(2), true);
+
+        assert!(rewind.is_empty());
+        rewind.tick(0.05, snapshot(3), true);
+        assert!(rewind.is_empty());
     }
 }

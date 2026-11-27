@@ -388,6 +388,10 @@ pub fn handle_set_velocity(handle: EntityHandle, vel: [f32; 3]) {
     set_entity_velocity(handle.ptr as *mut c_void, vel);
 }
 
+pub fn handle_velocity(handle: EntityHandle) -> [f32; 3] {
+    entity_velocity(handle.ptr as *mut c_void)
+}
+
 // ---------------------------------------------------------------------------
 // API segura
 // ---------------------------------------------------------------------------

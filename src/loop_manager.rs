@@ -76,6 +76,16 @@ impl LoopManager {
         self.elapsed
     }
 
+    pub fn rewind_to(&mut self, elapsed: f32) {
+        self.elapsed = if elapsed.is_finite() {
+            elapsed.clamp(0.0, Self::DURATION)
+        } else {
+            0.0
+        };
+        self.finished = false;
+        self.frozen = true;
+    }
+
     pub fn remaining(&self) -> f32 {
         (Self::DURATION - self.elapsed).max(0.0)
     }
