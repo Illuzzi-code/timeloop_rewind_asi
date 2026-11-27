@@ -112,6 +112,10 @@ impl Engine {
             "TIMELOOP iniciado | pistas guardadas: {}",
             me.knowledge.count()
         ));
+        sdk::status_log(&format!(
+            "Engine iniciado | pistas guardadas: {}",
+            me.knowledge.count()
+        ));
         me
     }
 
@@ -152,6 +156,7 @@ impl Engine {
         self.fade.pending = false;
         self.set_action(format!("Ciclo {} comienza en el spawn", cycle));
         self.hud.log(format!("Ciclo {} iniciado", cycle));
+        sdk::status_log(&format!("Ciclo {} iniciado en el spawn", cycle));
     }
 
     fn update_fade(&mut self, dt: f32) {
@@ -207,6 +212,7 @@ impl Engine {
                         )
                     {
                         self.hud.log("PISTA desbloqueada: clue_puerto_codigo");
+                        sdk::status_log("PISTA desbloqueada: clue_puerto_codigo");
                     }
                     if let Some(msg) = result.message {
                         self.set_action(msg);
@@ -231,6 +237,12 @@ impl Engine {
             .clamp(0.0, 0.1);
         self.last_tick = Some(now);
         self.tick_counter += 1;
+        if self.tick_counter == 1 {
+            sdk::status_log(&format!(
+                "Primer tick del motor OK | reloj {}",
+                self.loop_manager.hud_clock()
+            ));
+        }
 
         let ped = sdk::find_player_ped();
         let pos = ped.map(sdk::entity_position).unwrap_or(self.spawn_pos);
@@ -337,10 +349,10 @@ extern "system" fn installer_thread(_param: *mut c_void) -> u32 {
         Ok(original) => {
             ORIGINAL_PROCESS.store(original, Ordering::SeqCst);
             HOOK_INSTALLED.store(true, Ordering::SeqCst);
-            sdk::debug_print("[timeloop] Hook de CGame::Process instalado");
+            sdk::status_log("Hook de CGame::Process instalado en 0x53BEE0");
         }
         Err(()) => {
-            sdk::debug_print("[timeloop] ERROR: no se pudo instalar el hook de MinHook");
+            sdk::status_log("ERROR: no se pudo instalar el hook de MinHook");
         }
     }
     0
@@ -371,7 +383,7 @@ pub extern "system" fn DllMain(
     if reason == DLL_PROCESS_ATTACH {
         SHUTDOWN.store(false, Ordering::SeqCst);
         if !sdk::spawn_installer_thread(installer_thread) {
-            sdk::debug_print("[timeloop] ERROR: CreateThread falló");
+            sdk::status_log("ERROR: CreateThread falló");
         }
     } else if reason == DLL_PROCESS_DETACH {
         SHUTDOWN.store(true, Ordering::SeqCst);

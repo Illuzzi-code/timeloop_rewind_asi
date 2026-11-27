@@ -10,6 +10,8 @@
 use core::arch::asm;
 use minhook::MinHook;
 use std::ffi::c_char;
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::os::raw::c_void;
 
 extern "system" {
@@ -49,10 +51,24 @@ pub fn call_game_process(original: usize) {
     }
 }
 
-/// `true` cuando gta-sa.exe ya está mapeado en el proceso.
+/// `true` cuando gta_sa.exe ya está mapeado en el proceso.
+/// El ejecutable real usa guion bajo (`gta_sa.exe`), no guion (`gta-sa.exe`).
 pub fn game_module_ready() -> bool {
-    let name = b"gta-sa.exe\0";
+    let name = b"gta_sa.exe\0";
     unsafe { !GetModuleHandleA(name.as_ptr() as *const c_char).is_null() }
+}
+
+/// Escribe una línea en `timeloop_status.log` para verificar el arranque del
+/// plugin sin necesidad de DebugView. Se usa sólo en eventos puntuales.
+pub fn status_log(line: &str) {
+    if let Ok(mut f) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("timeloop_status.log")
+    {
+        let _ = writeln!(f, "{}", line);
+    }
+    debug_print(&format!("[timeloop] {}", line));
 }
 
 /// Crea el hilo de arranque desde `DllMain` con la API de Win32 directamente
