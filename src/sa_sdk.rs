@@ -8,11 +8,77 @@
 #![allow(dead_code)]
 
 use core::arch::asm;
+use minhook::MinHook;
 use std::ffi::c_char;
 use std::os::raw::c_void;
 
 extern "system" {
     fn OutputDebugStringA(lp_output_string: *const c_char);
+    fn GetAsyncKeyState(virtual_key: i32) -> i16;
+    fn GetModuleHandleA(module_name: *const c_char) -> *mut c_void;
+    fn CreateThread(
+        attributes: *mut c_void,
+        stack_size: usize,
+        start_routine: Option<extern "system" fn(*mut c_void) -> u32>,
+        parameter: *mut c_void,
+        creation_flags: u32,
+        thread_id: *mut u32,
+    ) -> *mut c_void;
+    fn CloseHandle(handle: *mut c_void) -> i32;
+}
+
+/// Instala el hook de `CGame::Process` y devuelve el trampoline original.
+pub fn install_process_hook(detour: extern "C" fn()) -> Result<usize, ()> {
+    unsafe {
+        let detour_ptr = std::mem::transmute::<extern "C" fn(), *mut c_void>(detour);
+        let original = MinHook::create_hook(ADDR_GAME_PROCESS as *mut c_void, detour_ptr)
+            .map_err(|_| ())?;
+        MinHook::enable_all_hooks().map_err(|_| ())?;
+        Ok(original as usize)
+    }
+}
+
+/// Llama al `CGame::Process` original mediante el trampoline de MinHook.
+pub fn call_game_process(original: usize) {
+    if original == 0 {
+        return;
+    }
+    unsafe {
+        let f: unsafe extern "C" fn() = std::mem::transmute(original);
+        f();
+    }
+}
+
+/// `true` cuando gta-sa.exe ya está mapeado en el proceso.
+pub fn game_module_ready() -> bool {
+    let name = b"gta-sa.exe\0";
+    unsafe { !GetModuleHandleA(name.as_ptr() as *const c_char).is_null() }
+}
+
+/// Crea el hilo de arranque desde `DllMain` con la API de Win32 directamente
+/// (evita hacer trabajo de Rust bajo el loader lock).
+pub fn spawn_installer_thread(routine: extern "system" fn(*mut c_void) -> u32) -> bool {
+    unsafe {
+        let handle = CreateThread(
+            std::ptr::null_mut(),
+            0,
+            Some(routine),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+        );
+        if handle.is_null() {
+            false
+        } else {
+            CloseHandle(handle);
+            true
+        }
+    }
+}
+
+/// Estado de una tecla virtual (GetAsyncKeyState).
+pub fn key_down(virtual_key: i32) -> bool {
+    unsafe { (GetAsyncKeyState(virtual_key) as u16 & 0x8000) != 0 }
 }
 
 // ---------------------------------------------------------------------------
@@ -77,24 +143,19 @@ pub const MODEL_MALE01: i32 = 7;
 
 #[inline(never)]
 unsafe fn thiscall0(addr: usize, this: *mut c_void) {
-    asm!(
-        "mov ecx, {t}",
-        "call {f}",
-        t = in("ecx") this,
-        f = in("eax") addr,
-    );
+    // `this` ya está fijado en ECX por el operando explícito.
+    asm!("call eax", in("ecx") this, in("eax") addr);
 }
 
 #[inline(never)]
 unsafe fn thiscall1(addr: usize, this: *mut c_void, a: u32) {
     asm!(
         "push {a}",
-        "mov ecx, {t}",
-        "call {f}",
+        "call eax",
         "add esp, 4",
-        a = in("edx") a,
-        t = in("ecx") this,
-        f = in("eax") addr,
+        a = in(reg) a,
+        in("ecx") this,
+        in("eax") addr,
     );
 }
 
@@ -103,13 +164,12 @@ unsafe fn thiscall2(addr: usize, this: *mut c_void, a: u32, b: u32) {
     asm!(
         "push {b}",
         "push {a}",
-        "mov ecx, {t}",
-        "call {f}",
+        "call eax",
         "add esp, 8",
-        b = in("edx") b,
-        a = in("esi") a,
-        t = in("ecx") this,
-        f = in("eax") addr,
+        a = in(reg) a,
+        b = in(reg) b,
+        in("ecx") this,
+        in("eax") addr,
     );
 }
 
@@ -119,14 +179,13 @@ unsafe fn thiscall3(addr: usize, this: *mut c_void, a: u32, b: u32, c: u32) {
         "push {c}",
         "push {b}",
         "push {a}",
-        "mov ecx, {t}",
-        "call {f}",
+        "call eax",
         "add esp, 12",
-        c = in("edi") c,
-        b = in("esi") b,
-        a = in("edx") a,
-        t = in("ecx") this,
-        f = in("eax") addr,
+        a = in(reg) a,
+        b = in(reg) b,
+        c = in(reg) c,
+        in("ecx") this,
+        in("eax") addr,
     );
 }
 
@@ -226,15 +285,28 @@ pub enum EntityKind {
 
 #[derive(Clone, Copy, Debug)]
 pub struct EntityHandle {
-    pub ptr: *mut c_void,
+    /// Dirección como entero para que el handle sea `Send + Sync`.
+    pub ptr: usize,
     pub kind: EntityKind,
     pub model: i32,
 }
 
 impl EntityHandle {
     pub fn is_null(&self) -> bool {
-        self.ptr.is_null()
+        self.ptr == 0
     }
+}
+
+pub fn handle_position(handle: EntityHandle) -> [f32; 3] {
+    entity_position(handle.ptr as *mut c_void)
+}
+
+pub fn handle_set_position(handle: EntityHandle, pos: [f32; 3]) {
+    set_entity_position(handle.ptr as *mut c_void, pos);
+}
+
+pub fn handle_set_velocity(handle: EntityHandle, vel: [f32; 3]) {
+    set_entity_velocity(handle.ptr as *mut c_void, vel);
 }
 
 // ---------------------------------------------------------------------------
@@ -302,6 +374,14 @@ pub fn player_health() -> f32 {
     match find_player_ped() {
         Some(p) => unsafe { *(p.add(0x540) as *const f32) },
         None => 0.0,
+    }
+}
+
+pub fn set_player_health(health: f32) {
+    if let Some(p) = find_player_ped() {
+        unsafe {
+            *(p.add(0x540) as *mut f32) = health.clamp(0.0, 100.0);
+        }
     }
 }
 
@@ -406,7 +486,7 @@ pub fn spawn_vehicle(model: i32, pos: [f32; 3]) -> Option<EntityHandle> {
     set_entity_velocity(mem, [0.0; 3]);
     world_add(mem);
     Some(EntityHandle {
-        ptr: mem,
+        ptr: mem as usize,
         kind: EntityKind::Vehicle,
         model,
     })
@@ -434,17 +514,17 @@ pub fn spawn_ped(model: i32, pos: [f32; 3]) -> Option<EntityHandle> {
     set_entity_position(mem, pos);
     world_add(mem);
     Some(EntityHandle {
-        ptr: mem,
+        ptr: mem as usize,
         kind: EntityKind::Ped,
         model,
     })
 }
 
 pub fn delete_entity(handle: EntityHandle) {
-    if handle.ptr.is_null() {
+    if handle.is_null() {
         return;
     }
-    world_remove(handle.ptr);
+    world_remove(handle.ptr as *mut c_void);
     unsafe {
         let dtor = match handle.kind {
             EntityKind::Ped => ADDR_PED_DELETE,

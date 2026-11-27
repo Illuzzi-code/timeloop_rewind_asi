@@ -96,7 +96,7 @@ impl DemoEvents {
             EVENT_VEHICLE => {
                 if let Some(veh) = self.vehicle {
                     if !self.vehicle_delivered {
-                        let pos = sdk::entity_position(veh.ptr);
+                        let pos = sdk::handle_position(veh);
                         let dx = self.delivery_point[0] - pos[0];
                         let dy = self.delivery_point[1] - pos[1];
                         let dz = self.delivery_point[2] - pos[2];
@@ -111,8 +111,8 @@ impl DemoEvents {
                                 pos[1] + dy / dist * step,
                                 pos[2] + dz / dist * step,
                             ];
-                            sdk::set_entity_position(veh.ptr, next);
-                            sdk::set_entity_velocity(veh.ptr, [0.0; 3]);
+                            sdk::handle_set_position(veh, next);
+                            sdk::handle_set_velocity(veh, [0.0; 3]);
                         }
                     }
                 }
@@ -120,7 +120,7 @@ impl DemoEvents {
             EVENT_NPC => {
                 if let Some(npc) = self.npc {
                     if !self.npc_contacted {
-                        let pos = sdk::entity_position(npc.ptr);
+                        let pos = sdk::handle_position(npc);
                         let d = CVector::new(
                             pos[0] - player_pos[0],
                             pos[1] - player_pos[1],
@@ -166,6 +166,10 @@ impl DemoEvents {
         }
         self.vehicle_delivered = false;
         self.npc_contacted = false;
+    }
+
+    pub fn vehicle_position(&self) -> Option<[f32; 3]> {
+        self.vehicle.map(sdk::handle_position)
     }
 
     pub fn vehicle_alive(&self) -> bool {
