@@ -26,6 +26,9 @@ use winapi::um::winuser::{VK_F10, VK_F9};
 
 const VK_R: i32 = 0x52;
 
+/// Etiqueta visible en `timeloop_status.log` para confirmar qué build cargó.
+const BUILD_TAG: &str = "v3-hud-pixel-spawn-seguro";
+
 static ENGINE: OnceLock<Mutex<Engine>> = OnceLock::new();
 static ORIGINAL_PROCESS: AtomicUsize = AtomicUsize::new(0);
 static HOOK_INSTALLED: AtomicBool = AtomicBool::new(false);
@@ -78,7 +81,7 @@ impl Engine {
         let mut schedule = ScheduleEngine::new();
         schedule.add(ScheduledEvent::new(
             EVENT_VEHICLE,
-            "Vehículo objetivo",
+            "Vehiculo objetivo",
             10.0,
             90.0,
             None,
@@ -105,7 +108,9 @@ impl Engine {
             tick_counter: 0,
         };
 
-        sdk::freeze_natural_clock(true);
+        // No se toca `CClock::ms_nMillisecondsPerGameMinute`: el reloj se
+        // reescribe cada frame desde el hilo principal y así se evita que el
+        // juego avance por su cuenta sin valores extremos.
         sdk::set_weather(0);
         sdk::set_game_clock(14, 0, 0);
         me.hud.log(&format!(
@@ -113,7 +118,8 @@ impl Engine {
             me.knowledge.count()
         ));
         sdk::status_log(&format!(
-            "Engine iniciado | pistas guardadas: {}",
+            "Engine iniciado [{}] | pistas guardadas: {}",
+            BUILD_TAG,
             me.knowledge.count()
         ));
         me
@@ -194,6 +200,12 @@ impl Engine {
                         .event(id)
                         .map(|e| e.title.to_owned())
                         .unwrap_or_else(|| "evento".to_owned());
+                    sdk::status_log(&format!(
+                        "Evento INICIO id={} '{}' t={:.1}s",
+                        id,
+                        title,
+                        self.loop_manager.elapsed()
+                    ));
                     let result = self.demo.on_start(id, pos);
                     if let Some(msg) = result.message {
                         self.set_action(msg);
@@ -206,8 +218,8 @@ impl Engine {
                     if result.clue_unlocked
                         && self.knowledge.unlock(
                             CLUE_PUERTO,
-                            "Código del puerto",
-                            "El contacto revela el código de acceso de la grúa.",
+                            "Codigo del puerto",
+                            "El contacto revela el codigo de acceso de la grua.",
                             self.loop_manager.elapsed(),
                         )
                     {
@@ -220,6 +232,11 @@ impl Engine {
                     }
                 }
                 Transition::End(id) => {
+                    sdk::status_log(&format!(
+                        "Evento FIN id={} t={:.1}s",
+                        id,
+                        self.loop_manager.elapsed()
+                    ));
                     self.demo.on_end(id);
                     self.set_action("Evento finalizado y entidades liberadas");
                     self.hud.log(self.last_action.clone());
@@ -295,7 +312,7 @@ impl Engine {
         let dead = !rewound && health <= 0.0;
         if expired || dead {
             self.set_action(if dead {
-                "Jugador caído: reiniciando"
+                "Jugador caido: reiniciando"
             } else {
                 "30:00 alcanzado: reiniciando"
             });
