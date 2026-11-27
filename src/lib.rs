@@ -340,14 +340,9 @@ impl Engine {
 
         let hud_snapshot = HudSnapshot {
             clock: self.loop_manager.hud_clock(),
-            buffer_sec: self.rewind.buffered_seconds(),
             state,
             scale: self.loop_manager.time_scale(),
             cycle: self.loop_manager.cycle(),
-            active_events: self.schedule.active_count(),
-            total_events: self.schedule.events().len(),
-            clue_count: self.knowledge.count(),
-            last_action: self.last_action.clone(),
         };
         self.hud.draw(&hud_snapshot);
     }
