@@ -1,0 +1,178 @@
+//! Eventos de demostración: coche objetivo y contacto en el puerto.
+
+use crate::sa_sdk as sdk;
+use crate::sa_sdk::{EntityHandle, CVector};
+
+pub const EVENT_VEHICLE: u32 = 1; // 10 s .. 90 s
+pub const EVENT_NPC: u32 = 2;     // 20 s .. 60 s
+pub const CLUE_PUERTO: &str = "clue_puerto_codigo";
+
+#[derive(Debug, Default)]
+pub struct DemoUpdate {
+    pub message: Option<String>,
+    pub clue_unlocked: bool,
+}
+
+pub struct DemoEvents {
+    vehicle: Option<EntityHandle>,
+    npc: Option<EntityHandle>,
+    delivery_point: [f32; 3],
+    port_point: [f32; 3],
+    vehicle_delivered: bool,
+    npc_contacted: bool,
+}
+
+impl Default for DemoEvents {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DemoEvents {
+    pub fn new() -> Self {
+        Self {
+            vehicle: None,
+            npc: None,
+            // Vecino del puerto de Los Santos.
+            delivery_point: [2728.0, -1205.0, 8.0],
+            port_point: [2740.0, -1190.0, 8.0],
+            vehicle_delivered: false,
+            npc_contacted: false,
+        }
+    }
+
+    pub fn on_start(&mut self, id: u32, player_pos: [f32; 3]) -> DemoUpdate {
+        match id {
+            EVENT_VEHICLE => {
+                if self.vehicle.is_none() {
+                    let spawn = [
+                        player_pos[0] + 6.0,
+                        player_pos[1] + 6.0,
+                        player_pos[2] + 1.0,
+                    ];
+                    self.vehicle = sdk::spawn_vehicle(sdk::MODEL_INFERNUS, spawn);
+                    self.vehicle_delivered = false;
+                    return DemoUpdate {
+                        message: Some(
+                            if self.vehicle.is_some() {
+                                "[DEMO] Vehículo objetivo disponible".to_owned()
+                            } else {
+                                "[DEMO] No se pudo cargar el modelo del vehículo".to_owned()
+                            },
+                        ),
+                        clue_unlocked: false,
+                    };
+                }
+            }
+            EVENT_NPC => {
+                if self.npc.is_none() {
+                    self.npc = sdk::spawn_ped(sdk::MODEL_MALE01, self.port_point);
+                    self.npc_contacted = false;
+                    return DemoUpdate {
+                        message: Some(
+                            if self.npc.is_some() {
+                                "[DEMO] Contacto en el puerto (acércate)".to_owned()
+                            } else {
+                                "[DEMO] No se pudo cargar el modelo del NPC".to_owned()
+                            },
+                        ),
+                        clue_unlocked: false,
+                    };
+                }
+            }
+            _ => {}
+        }
+        DemoUpdate::default()
+    }
+
+    pub fn on_update(
+        &mut self,
+        id: u32,
+        dt: f32,
+        player_pos: [f32; 3],
+    ) -> DemoUpdate {
+        let mut out = DemoUpdate::default();
+        match id {
+            EVENT_VEHICLE => {
+                if let Some(veh) = self.vehicle {
+                    if !self.vehicle_delivered {
+                        let pos = sdk::entity_position(veh.ptr);
+                        let dx = self.delivery_point[0] - pos[0];
+                        let dy = self.delivery_point[1] - pos[1];
+                        let dz = self.delivery_point[2] - pos[2];
+                        let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+                        if dist <= 3.0 {
+                            self.vehicle_delivered = true;
+                            out.message = Some("[DEMO] Entrega completada".to_owned());
+                        } else {
+                            let step = (12.0f32 * dt.max(0.0)).min(dist);
+                            let next = [
+                                pos[0] + dx / dist * step,
+                                pos[1] + dy / dist * step,
+                                pos[2] + dz / dist * step,
+                            ];
+                            sdk::set_entity_position(veh.ptr, next);
+                            sdk::set_entity_velocity(veh.ptr, [0.0; 3]);
+                        }
+                    }
+                }
+            }
+            EVENT_NPC => {
+                if let Some(npc) = self.npc {
+                    if !self.npc_contacted {
+                        let pos = sdk::entity_position(npc.ptr);
+                        let d = CVector::new(
+                            pos[0] - player_pos[0],
+                            pos[1] - player_pos[1],
+                            pos[2] - player_pos[2],
+                        );
+                        if (d.x * d.x + d.y * d.y + d.z * d.z) <= 8.0f32 * 8.0f32 {
+                            self.npc_contacted = true;
+                            out.clue_unlocked = true;
+                            out.message =
+                                Some("[DEMO] Pista desbloqueada: código del puerto".to_owned());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+
+    pub fn on_end(&mut self, id: u32) {
+        match id {
+            EVENT_VEHICLE => {
+                if let Some(veh) = self.vehicle.take() {
+                    sdk::delete_entity(veh);
+                }
+            }
+            EVENT_NPC => {
+                if let Some(npc) = self.npc.take() {
+                    sdk::delete_entity(npc);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Limpieza completa al reiniciar el ciclo (expiración, muerte o F10).
+    pub fn cleanup(&mut self) {
+        if let Some(veh) = self.vehicle.take() {
+            sdk::delete_entity(veh);
+        }
+        if let Some(npc) = self.npc.take() {
+            sdk::delete_entity(npc);
+        }
+        self.vehicle_delivered = false;
+        self.npc_contacted = false;
+    }
+
+    pub fn vehicle_alive(&self) -> bool {
+        self.vehicle.map(|h| !h.is_null()).unwrap_or(false)
+    }
+
+    pub fn npc_alive(&self) -> bool {
+        self.npc.map(|h| !h.is_null()).unwrap_or(false)
+    }
+}
