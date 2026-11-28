@@ -12,13 +12,15 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::sa_sdk as sdk;
-use crate::sa_sdk::{EntityKind, EntityPhysics};
+use crate::sa_sdk::{EntityKind, EntityPhysics, ExplosionSnapshot, ProjectileSnapshot};
 
 /// Estado físico de un instante. Se guarda detrás de `Arc` para que copiar un
 /// snapshot sea barato: el buffer de 300 entradas comparte los vectores.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WorldPhysics {
     entities: Vec<EntityPhysics>,
+    explosions: Vec<ExplosionSnapshot>,
+    projectiles: Vec<ProjectileSnapshot>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -26,12 +28,16 @@ pub struct PhysicsRestore {
     pub restored: usize,
     pub respawned: usize,
     pub skipped: usize,
+    pub explosions: usize,
+    pub projectiles: usize,
 }
 
 impl WorldPhysics {
     pub fn capture() -> Self {
         Self {
             entities: sdk::capture_world_physics(),
+            explosions: sdk::capture_explosions(),
+            projectiles: sdk::capture_projectiles(),
         }
     }
 
@@ -87,6 +93,22 @@ impl WorldPhysics {
                 None => result.skipped += 1,
             }
         }
+
+        // Efectos efímeros: se reescriben sus timers/posiciones para que una
+        // explosion o una bala vuelva al instante del snapshot. Los punteros
+        // de creator/victim/FX se dejan intactos en `sa_sdk.rs`.
+        for ex in &self.explosions {
+            sdk::restore_explosion(ex);
+            result.explosions += 1;
+        }
+        for p in &self.projectiles {
+            if p.object_ptr != 0 && live.contains_key(&p.object_ptr) {
+                sdk::restore_projectile(p);
+                result.projectiles += 1;
+            } else {
+                result.skipped += 1;
+            }
+        }
         result
     }
 }
@@ -106,6 +128,10 @@ fn within_range(a: [f32; 3], b: [f32; 3], range: f32) -> bool {
 
 impl From<Vec<EntityPhysics>> for WorldPhysics {
     fn from(entities: Vec<EntityPhysics>) -> Self {
-        Self { entities }
+        Self {
+            entities,
+            explosions: Vec::new(),
+            projectiles: Vec::new(),
+        }
     }
 }
