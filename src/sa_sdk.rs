@@ -149,6 +149,17 @@ pub const ADDR_FONT_PRINT_STRING: usize = 0x71A700; // void CFont::PrintString(f
 pub const ADDR_CAMERA_FADE: usize = 0x50AC20; // void CCamera::Fade(float, short)
 pub const ADDR_THE_CAMERA: usize = 0xB6F028; // CCamera TheCamera
 
+// Arrays globales de efectos (gta-reversed/Explosion.h y ProjectileInfo.h).
+// Se rebobinan sus timers/posiciones para que una explosion o una bala en
+// vuelo vuelva a su instante anterior en lugar de seguir hacia delante.
+pub const ADDR_EXPLOSIONS: usize = 0xC88950; // std::array<CExplosion, 16>
+pub const EXPLOSION_COUNT: usize = 16;
+pub const EXPLOSION_STRIDE: usize = 0x7C;
+pub const ADDR_PROJECTILE_INFOS: usize = 0xC891A8; // gaProjectileInfo[32]
+pub const PROJECTILE_INFO_COUNT: usize = 32;
+pub const PROJECTILE_INFO_STRIDE: usize = 0x24;
+pub const ADDR_PROJECTILE_OBJECTS: usize = 0xC89110; // CProjectile*[32]
+
 // CDraw::Fade* (gta-reversed/source/game_sa/Draw.h). `DoFade()` dibuja un
 // rectangulo a pantalla completa con estos valores justo antes del render.
 // Escribirlos despues de `CGame::Process` (donde corre nuestro detour) permite
@@ -377,6 +388,40 @@ pub struct EntityPhysics {
     pub health: f32,
 }
 
+/// Estado de una explosion activa (`CExplosion`, 0x7C bytes).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ExplosionSnapshot {
+    pub index: usize,
+    pub kind: i32,
+    pub pos: [f32; 3],
+    pub radius: f32,
+    pub propagation: f32,
+    pub expire_time: f32,
+    pub damage: f32,
+    pub active_counter: u8,
+    pub make_sound: bool,
+    pub created_time: f32,
+    pub particles_expire: u32,
+    pub visible_distance: f32,
+    pub ground_z: f32,
+    pub fuel_timer: i32,
+    pub fuel_dirs: [[f32; 3]; 3],
+    pub fuel_offsets: [f32; 3],
+    pub fuel_speeds: [f32; 3],
+}
+
+/// Estado de un proyectil activo (`CProjectileInfo`, 0x24 bytes).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ProjectileSnapshot {
+    pub index: usize,
+    pub weapon: u32,
+    pub destroy_time: i32,
+    pub active: bool,
+    pub last_pos: [f32; 3],
+    /// Objeto `CProjectile*` asociado; se usa sólo para saber si sigue vivo.
+    pub object_ptr: usize,
+}
+
 /// `CSimpleTransform`: posición (0x0) + heading (0xC), tamaño 0x10.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -589,6 +634,109 @@ pub fn capture_world_physics() -> Vec<EntityPhysics> {
         }
     }
     out
+}
+
+/// Captura sólo las explosions con contador activo.
+pub fn capture_explosions() -> Vec<ExplosionSnapshot> {
+    let mut out = Vec::new();
+    unsafe {
+        for i in 0..EXPLOSION_COUNT {
+            let p = (ADDR_EXPLOSIONS + i * EXPLOSION_STRIDE) as *mut u8;
+            let active = (p as *const u8).add(0x28).read_unaligned();
+            if active == 0 {
+                continue;
+            }
+            out.push(ExplosionSnapshot {
+                index: i,
+                kind: (p as *const i32).read_unaligned(),
+                pos: (p.add(0x04) as *const [f32; 3]).read_unaligned(),
+                radius: (p as *const f32).add(4).read_unaligned(),
+                propagation: (p as *const f32).add(5).read_unaligned(),
+                expire_time: (p as *const f32).add(8).read_unaligned(),
+                damage: (p as *const f32).add(9).read_unaligned(),
+                active_counter: active,
+                make_sound: (p as *const u8).add(0x29).read_unaligned() != 0,
+                created_time: (p as *const f32).add(11).read_unaligned(),
+                particles_expire: (p as *const u32).add(12).read_unaligned(),
+                visible_distance: (p as *const f32).add(13).read_unaligned(),
+                ground_z: (p as *const f32).add(14).read_unaligned(),
+                fuel_timer: (p as *const i32).add(15).read_unaligned(),
+                fuel_dirs: [
+                    (p.add(0x40) as *const [f32; 3]).read_unaligned(),
+                    (p.add(0x4C) as *const [f32; 3]).read_unaligned(),
+                    (p.add(0x58) as *const [f32; 3]).read_unaligned(),
+                ],
+                fuel_offsets: (p.add(0x64) as *const [f32; 3]).read_unaligned(),
+                fuel_speeds: (p.add(0x70) as *const [f32; 3]).read_unaligned(),
+            });
+        }
+    }
+    out
+}
+
+pub fn restore_explosion(e: &ExplosionSnapshot) {
+    if e.index >= EXPLOSION_COUNT {
+        return;
+    }
+    let p = (ADDR_EXPLOSIONS + e.index * EXPLOSION_STRIDE) as *mut u8;
+    unsafe {
+        (p as *mut i32).write_unaligned(e.kind);
+        (p.add(0x04) as *mut [f32; 3]).write_unaligned(e.pos);
+        (p as *mut f32).add(4).write_unaligned(e.radius);
+        (p as *mut f32).add(5).write_unaligned(e.propagation);
+        (p as *mut f32).add(8).write_unaligned(e.expire_time);
+        (p as *mut f32).add(9).write_unaligned(e.damage);
+        (p as *mut u8).add(0x28).write_unaligned(e.active_counter);
+        (p as *mut u8).add(0x29).write_unaligned(e.make_sound as u8);
+        (p as *mut f32).add(11).write_unaligned(e.created_time);
+        (p as *mut u32).add(12).write_unaligned(e.particles_expire);
+        (p as *mut f32).add(13).write_unaligned(e.visible_distance);
+        (p as *mut f32).add(14).write_unaligned(e.ground_z);
+        (p as *mut i32).add(15).write_unaligned(e.fuel_timer);
+        (p.add(0x40) as *mut [f32; 3]).write_unaligned(e.fuel_dirs[0]);
+        (p.add(0x4C) as *mut [f32; 3]).write_unaligned(e.fuel_dirs[1]);
+        (p.add(0x58) as *mut [f32; 3]).write_unaligned(e.fuel_dirs[2]);
+        (p.add(0x64) as *mut [f32; 3]).write_unaligned(e.fuel_offsets);
+        (p.add(0x70) as *mut [f32; 3]).write_unaligned(e.fuel_speeds);
+    }
+}
+
+/// Captura los `CProjectileInfo` activos y su objeto `CProjectile*`.
+pub fn capture_projectiles() -> Vec<ProjectileSnapshot> {
+    let mut out = Vec::new();
+    unsafe {
+        for i in 0..PROJECTILE_INFO_COUNT {
+            let p = (ADDR_PROJECTILE_INFOS + i * PROJECTILE_INFO_STRIDE) as *mut u8;
+            if (p as *const u8).add(0x10).read_unaligned() == 0 {
+                continue;
+            }
+            out.push(ProjectileSnapshot {
+                index: i,
+                weapon: (p as *const u32).read_unaligned(),
+                destroy_time: (p as *const i32).add(3).read_unaligned(),
+                active: true,
+                last_pos: (p.add(0x14) as *const [f32; 3]).read_unaligned(),
+                object_ptr: (ADDR_PROJECTILE_OBJECTS as *const usize).add(i).read_unaligned(),
+            });
+        }
+    }
+    out
+}
+
+/// Restaura timers y última posición. Los punteros a creator/victim/FX se
+/// dejan intactos: pueden referirse a entidades ya liberadas y tocarlos sería
+/// peligroso. La física del objeto se restaura por el pool de objetos.
+pub fn restore_projectile(p: &ProjectileSnapshot) {
+    if p.index >= PROJECTILE_INFO_COUNT {
+        return;
+    }
+    let base = (ADDR_PROJECTILE_INFOS + p.index * PROJECTILE_INFO_STRIDE) as *mut u8;
+    unsafe {
+        (base as *mut u32).write_unaligned(p.weapon);
+        (base as *mut i32).add(3).write_unaligned(p.destroy_time);
+        (base as *mut u8).add(0x10).write_unaligned(p.active as u8);
+        (base.add(0x14) as *mut [f32; 3]).write_unaligned(p.last_pos);
+    }
 }
 
 /// Punteros y modelos vivos ahora mismo, para no restaurar sobre un slot que
