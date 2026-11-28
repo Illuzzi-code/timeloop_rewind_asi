@@ -28,7 +28,7 @@ use winapi::um::winuser::{VK_F10, VK_F9};
 const VK_R: i32 = 0x52;
 
 /// Etiqueta visible en `timeloop_status.log` para confirmar qué build cargó.
-const BUILD_TAG: &str = "v5-pedtype-fix";
+const BUILD_TAG: &str = "v6-visible-rewind";
 
 static ENGINE: OnceLock<Mutex<Engine>> = OnceLock::new();
 static ORIGINAL_PROCESS: AtomicUsize = AtomicUsize::new(0);
@@ -74,6 +74,9 @@ struct Engine {
     prev_r: bool,
     rewind_auto_remaining: f32,
     rewind_logged: bool,
+    /// `true` mientras nosotros estamos dibujando el tinte de rebobinado, para
+    /// no borrar un fundido del juego (F10/muerte) al salir del rewind.
+    tint_active: bool,
 }
 
 impl Engine {
@@ -113,6 +116,7 @@ impl Engine {
             prev_r: false,
             rewind_auto_remaining: 0.0,
             rewind_logged: false,
+            tint_active: false,
         };
 
         // No se toca `CClock::ms_nMillisecondsPerGameMinute`: el reloj se
@@ -304,6 +308,7 @@ impl Engine {
             vehicle_delivered: self.demo.vehicle_delivered(),
             npc_contacted: self.demo.npc_contacted(),
             clock_sec: self.loop_manager.elapsed(),
+            weather: sdk::current_weather(),
             tick: self.tick_counter,
             world: physics_rewind::capture_arc(),
         };
@@ -335,13 +340,16 @@ impl Engine {
             // esto el coche del demo seguiría avanzando hacia la entrega.
             self.loop_manager.rewind_to(old.clock_sec);
             self.schedule.seek(old.clock_sec);
+            sdk::set_weather(old.weather);
             if !self.rewind_logged {
                 sdk::status_log(&format!(
-                    "REWIND INICIO | t={:.1}s | snapshot {} entidades | restauradas {} | recreadas {}",
+                    "REWIND INICIO | t={:.1}s | snapshot {} entidades | restauradas {} | recreadas {} | pos {:.1},{:.1},{:.1} -> {:.1},{:.1},{:.1}",
                     old.clock_sec,
                     old.world.len(),
                     restore.restored,
-                    restore.respawned
+                    restore.respawned,
+                    pos[0], pos[1], pos[2],
+                    old.player_pos[0], old.player_pos[1], old.player_pos[2]
                 ));
                 self.hud.log(format!(
                     "REWIND INICIO | {} entidades",
@@ -361,11 +369,25 @@ impl Engine {
             self.rewind_auto_remaining = (self.rewind_auto_remaining - dt).max(0.0);
         }
         let rewind_active = rewound || self.rewind.is_active();
+
+        // Feedback visual: tintamos la pantalla mientras se reproduce el
+        // rewind. Se escribe después de Process, así que DoFade lo dibuja en
+        // el render de este frame sin tocar CFont.
+        if rewind_active {
+            let pulse = if (self.tick_counter / 4) % 2 == 0 { 60 } else { 85 };
+            sdk::set_screen_tint(25, 165, 210, pulse);
+            self.tint_active = true;
+        } else if self.tint_active {
+            sdk::clear_screen_tint();
+            self.tint_active = false;
+        }
+
         if !rewind_active && self.rewind_logged {
             sdk::status_log(&format!(
-                "REWIND FIN | reloj {:.1}s | buffer restante {:.1}s",
+                "REWIND FIN | reloj {:.1}s | buffer restante {:.1}s | pos {:.1},{:.1},{:.1}",
                 self.loop_manager.elapsed(),
-                self.rewind.buffered_seconds()
+                self.rewind.buffered_seconds(),
+                pos[0], pos[1], pos[2]
             ));
             self.rewind_logged = false;
         }
