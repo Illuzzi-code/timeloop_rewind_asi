@@ -28,7 +28,7 @@ use winapi::um::winuser::{VK_F10, VK_F9};
 const VK_R: i32 = 0x52;
 
 /// Etiqueta visible en `timeloop_status.log` para confirmar qué build cargó.
-const BUILD_TAG: &str = "v8-safe-pool-capture";
+const BUILD_TAG: &str = "v9-safe-setposn";
 
 static ENGINE: OnceLock<Mutex<Engine>> = OnceLock::new();
 static ORIGINAL_PROCESS: AtomicUsize = AtomicUsize::new(0);

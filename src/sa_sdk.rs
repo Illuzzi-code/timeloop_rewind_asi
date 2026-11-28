@@ -971,17 +971,28 @@ pub fn set_entity_velocity(ptr: *mut c_void, vel: [f32; 3]) {
 }
 
 pub fn set_entity_position(ptr: *mut c_void, pos: [f32; 3]) {
-    if !valid_entity_ptr(ptr as *mut u8) {
+    let entity = ptr as *mut u8;
+    if !valid_entity_ptr(entity) {
         return;
     }
     unsafe {
-        thiscall3(
-            ADDR_PLACEABLE_SET_POSN,
-            ptr,
-            pos[0].to_bits(),
-            pos[1].to_bits(),
-            pos[2].to_bits(),
-        );
+        // `CPlaceable::SetPosn` del juego escribe en `m_matrix+0x30..0x38` sin
+        // validar el puntero. Un snapshot puede capturar una entidad con matrix
+        // válida y encontrarla luego con un valor basura (p. ej. 0x2631) porque
+        // el juego liberó/reutilizó el CMatrixLink. Llamar a SetPosn en ese
+        // estado provoca el access violation en 0x1566E3B. Si la matrix no es
+        // segura, escribimos directamente el placement de la entidad.
+        if entity_matrix(entity).is_some() {
+            thiscall3(
+                ADDR_PLACEABLE_SET_POSN,
+                ptr,
+                pos[0].to_bits(),
+                pos[1].to_bits(),
+                pos[2].to_bits(),
+            );
+        } else {
+            (entity.add(0x04) as *mut [f32; 3]).write_unaligned(pos);
+        }
     }
 }
 

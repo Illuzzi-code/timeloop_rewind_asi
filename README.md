@@ -96,8 +96,8 @@ Copy-Item target\i686-pc-windows-msvc\release\timeloop_rewind_asi.dll `
           "D:\Grand Theft Auto San Andreas\timeloop_rewind_asi.asi"
 ```
 
-La etiqueta del build actual es `v8-safe-pool-capture` y aparece en
-`timeloop_status.log` como `Engine iniciado [v8-safe-pool-capture] | ...`.
+La etiqueta del build actual es `v9-safe-setposn` y aparece en
+`timeloop_status.log` como `Engine iniciado [v9-safe-setposn] | ...`.
 
 `timeloop_save.json` se crea en el directorio de trabajo del juego, junto a
 `gta_sa.exe`. Las direcciones son exclusivas de GTA SA **1.0 US x86**; no
@@ -105,9 +105,10 @@ requiere Steam DRM parcheado.
 
 ## Estado
 
-El build `v8-safe-pool-capture` compila, pasa los tests y está copiado en
+El build `v9-safe-setposn` compila, pasa los tests y está copiado en
 `D:\Grand Theft Auto San Andreas\timeloop_rewind_asi.asi`. Incluye el fix del
 `ePedType` de `v5`, el rebobinado visible de `v6` (tinte cian, clima y velocidad
-3x), el rebobinado de objetos, explosiones y proyectiles de `v7`, y la validación
-defensiva de punteros del pool de `v8` que evita el access violation al capturar
-física. El diagnóstico de los crashes está en [PROGRESS.md](PROGRESS.md).
+3x), el rebobinado de objetos, explosiones y proyectiles de `v7`, la validación
+defensiva del pool de `v8` y el fix de `v9` que impide llamar a
+`CPlaceable::SetPosn` cuando la matrix de la entidad quedó inválida durante el
+rewind. El diagnóstico de los crashes está en [PROGRESS.md](PROGRESS.md).

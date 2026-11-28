@@ -1,6 +1,6 @@
 # Progreso de estabilización
 
-## Estado actual (`v8-safe-pool-capture`)
+## Estado actual (`v9-safe-setposn`)
 
 El plugin compila para `i686-pc-windows-msvc`, pasa los tests del buffer de
 rebobinado y el DLL resultante está copiado en:
@@ -12,7 +12,7 @@ D:\Grand Theft Auto San Andreas\timeloop_rewind_asi.asi
 La etiqueta del build se escribe al arrancar en `timeloop_status.log`:
 
 ```text
-Engine iniciado [v8-safe-pool-capture] | pistas guardadas: N
+Engine iniciado [v9-safe-setposn] | pistas guardadas: N
 Primer tick del motor OK | reloj 00:00 / 30:00
 ```
 
@@ -200,3 +200,38 @@ una matrix válida.
 La prueba en partida debe repetir `R` tras 15 s y comprobar en
 `timeloop_status.log` que aparece `Engine iniciado [v8-safe-pool-capture]`,
 `REWIND INICIO` y `REWIND FIN` sin el access violation.
+
+## Fix del access violation al pulsar `R` (`v9-safe-setposn`)
+
+El jugador reportó:
+
+```text
+Unhandled exception at 0x01566E3B in gta_sa.exe (+0x1166e3b)
+0xC0000005: Access violation writing location 0x00002661
+EAX=0x00002631  ECX=0x1766CE00  EBX=0x00420B80
+```
+
+`0x420B80` (`CPlaceable::SetPosn`) contiene un `jmp 01566E30` colocado por otro
+plugin/hook del juego. El desensamblado de esa dirección muestra:
+
+```asm
+01566E30: mov  eax,[ecx+14h]       ; m_matrix
+01566E33: test eax,eax
+01566E35: mov  edx,[esp+4]
+01566E39: je   01566E55
+01566E3B: mov  [eax+30h],edx       ; EAX = 0x2631 -> 0xC0000005
+```
+
+Causa: `restore_entity_physics` ya evitaba escribir la matrix cuando no era
+segura, pero después llamaba sin condición a `set_entity_position`, que delega
+en `CPlaceable::SetPosn`. El juego liberó/reutilizó el `CMatrixLink` entre la
+captura y el rewind, dejando `m_matrix = 0x2631` en una entidad por lo demás
+válida; la función del juego sólo comprueba `NULL` y escribe en `+0x30`.
+
+Corrección en `v9`: `set_entity_position` valida la matrix con `entity_matrix`
+antes de llamar a `SetPosn`. Si la matrix no es segura, escribe directamente
+`m_placement.m_vPosn` (`entity+0x04`) y no entra en la función del juego. El
+resto de la restauración (velocidad, rotación de placement, salud) sigue igual.
+
+Prueba pendiente: tras 15 s pulsar `R` y verificar `REWIND INICIO`/`REWIND FIN`
+sin crash en `timeloop_status.log`.
