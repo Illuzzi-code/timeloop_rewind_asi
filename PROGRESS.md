@@ -1,6 +1,6 @@
 # Progreso de estabilización
 
-## Estado actual (`v9-safe-setposn`)
+## Estado actual (`v10-hold-rewind`)
 
 El plugin compila para `i686-pc-windows-msvc`, pasa los tests del buffer de
 rebobinado y el DLL resultante está copiado en:
@@ -12,7 +12,7 @@ D:\Grand Theft Auto San Andreas\timeloop_rewind_asi.asi
 La etiqueta del build se escribe al arrancar en `timeloop_status.log`:
 
 ```text
-Engine iniciado [v9-safe-setposn] | pistas guardadas: N
+Engine iniciado [v10-hold-rewind] | pistas guardadas: N
 Primer tick del motor OK | reloj 00:00 / 30:00
 ```
 
@@ -235,3 +235,61 @@ resto de la restauración (velocidad, rotación de placement, salud) sigue igual
 
 Prueba pendiente: tras 15 s pulsar `R` y verificar `REWIND INICIO`/`REWIND FIN`
 sin crash en `timeloop_status.log`.
+
+## Cambio del build v10: rewind táctil y fix de `ResolveReferences` (`v10-hold-rewind`)
+
+El usuario pidió que `R` no salte al pasado: “poco a poco, como una película”,
+sólo mientras mantenga la tecla, y que al soltarla vuelva la normalidad.
+
+Cambios funcionales:
+
+- Se eliminaron `prev_r` y `rewind_auto_remaining`. Ya no hay ráfaga de
+  `WINDOW / REWIND_SPEED` al detectar el flanco de `R`.
+- `rewind_requested = key_r && !fade.pending`: el buffer se consume exactamente
+  mientras `R` esté abajo. Al soltarla, `RewindEngine` deja de consumir y vuelve
+  a grabar snapshots.
+- `REWIND_SPEED` pasó de `3.0` a `1.0`: un snapshot de 50 ms por frame real.
+  Mantener `R` dos segundos retrocede dos segundos; soltar antes evita llegar al
+  snapshot más antiguo (por ejemplo, Grove Street).
+- El test de velocidad ahora comprueba que el primer y el segundo frame consumen
+  los ticks 19 y 18, no un avance acelerado.
+
+Crash aparecido al probar `v9` (después del fix de `SetPosn`):
+
+```text
+Unhandled exception at 0x00571A50 in gta_sa.exe (+0x171a50)
+0xC0000005: Access violation reading location 0x4948455A
+EAX=0x49484556  ECX=0x1765CDE8
+```
+
+Backtrace: `CGame::Process` → `CPopulation::ManagePopulation` → `ManageObject`
+→ `ConvertToDummyObject` → `CObject::~CObject` → `CEntity::ResolveReferences`.
+
+`0x49484556` son los bytes ASCII `VEHI`, es decir `m_pReferences` de una
+`CEntity` reutilizada contenía un tag de otro tipo. El desensamblado muestra:
+
+```asm
+00571A40: mov eax,[ecx+24h]   ; m_pReferences
+00571A50: mov edx,[eax+4]     ;Access violation
+```
+
+Causa probable: `WorldPhysics::restore()` escribía la física guardada sobre
+`CObject` del object pool. `CPopulation` libera y reasigna esos slots; al
+restaurar sobre uno ya convertido en dummy se corrompía su reference list y el
+juego crasheaba al borrarlo más tarde.
+
+Correcciones en `v10`:
+
+- `WorldPhysics::restore()` omite `EntityKind::Object` y cuenta esas entradas
+  como `skipped`. Los objetos siguen capturándose para el log, pero no se
+  restauran ni se recrean.
+- `valid_entity_ptr` comprueba `m_pReferences` (`entity+0x24`) antes de aceptar
+  una entidad como destino.
+- `entity_matrix` exige `m_pOwner == entity` en `CMatrixLink+0x48`, además de
+  memoria legible. Una matrix libre puede apuntar a memoria válida pero ya
+  pertenecer a otra entidad.
+
+Prueba pendiente en partida: reiniciar el juego, esperar a que se llene el
+buffer, mantener `R` unos segundos y soltar. En `timeloop_status.log` debe
+aparecer `Engine iniciado [v10-hold-rewind]`, `REWIND INICIO`, `REWIND FIN` y no
+el access violation en `0x00571A50`.

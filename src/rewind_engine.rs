@@ -53,10 +53,11 @@ impl RewindEngine {
     pub const INTERVAL: f32 = 0.05; // 50 ms
     pub const WINDOW: f32 = 15.0;   // 15 s
     pub const CAPACITY: usize = (Self::WINDOW / Self::INTERVAL) as usize; // 300
-    /// Game seconds rewound per real second. 3.0 means the whole 15 s window
-    /// takes 5 s real time, slow enough to watch traffic move backwards
-    /// instead of looking like an instant teleport.
-    pub const REWIND_SPEED: f32 = 3.0;
+    /// Game seconds rewound per real second. 1.0 reproduces the recording at
+    /// real speed: holding `R` for two seconds goes back two seconds, and
+    /// releasing it stops immediately. There is no automatic jump to the
+    /// oldest snapshot.
+    pub const REWIND_SPEED: f32 = 1.0;
 
     pub fn new() -> Self {
         Self {
@@ -82,7 +83,10 @@ impl RewindEngine {
             }
             if !self.active {
                 self.active = true;
-                self.accumulator = Self::INTERVAL;
+                // Sin "priming": el primer frame consume como máximo un
+                // snapshot, para que al mantener R el retroceso sea gradual
+                // desde el primer instante y no haga un salto doble.
+                self.accumulator = 0.0;
             }
             self.accumulator += dt.max(0.0) * Self::REWIND_SPEED;
             let mut result = None;
@@ -167,14 +171,18 @@ mod tests {
     }
 
     #[test]
-    fn rewind_advances_backwards_at_accelerated_rate() {
+    fn rewind_moves_back_one_snapshot_per_frame_at_real_speed() {
         let mut rewind = RewindEngine::new();
         for tick in 0..20 {
             rewind.tick(0.05, snapshot(tick), false);
         }
 
+        // A 1x, cada frame de 50 ms consume exactamente un snapshot: soltar R
+        // detiene el rebobinado en ese instante, sin ráfaga automática.
         let restored = rewind.tick(0.05, snapshot(20), true).unwrap();
-        assert!(restored.tick < 19);
+        assert_eq!(restored.tick, 19);
+        let restored = rewind.tick(0.05, snapshot(20), true).unwrap();
+        assert_eq!(restored.tick, 18);
     }
 
     #[test]

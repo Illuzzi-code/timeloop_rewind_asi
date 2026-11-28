@@ -67,6 +67,15 @@ impl WorldPhysics {
         let mut result = PhysicsRestore::default();
 
         for e in &self.entities {
+            // Los CObject del object pool (proyectiles, objetos sueltos) se
+            // capturan para el log, pero NO se restauran: el juego los libera y
+            // reutiliza constantemente a través de CPopulation, y escribir su
+            // física sobre un slot reasignado corrompe `m_pReferences` (+0x24)
+            // y crashea `CEntity::ResolveReferences()` al borrarlos.
+            if e.kind == EntityKind::Object {
+                result.skipped += 1;
+                continue;
+            }
             match live.get(&e.ptr) {
                 // Mismo slot y mismo modelo: es la entidad original.
                 Some(model) if *model == e.model => {

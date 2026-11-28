@@ -28,7 +28,7 @@ use winapi::um::winuser::{VK_F10, VK_F9};
 const VK_R: i32 = 0x52;
 
 /// Etiqueta visible en `timeloop_status.log` para confirmar qué build cargó.
-const BUILD_TAG: &str = "v9-safe-setposn";
+const BUILD_TAG: &str = "v10-hold-rewind";
 
 static ENGINE: OnceLock<Mutex<Engine>> = OnceLock::new();
 static ORIGINAL_PROCESS: AtomicUsize = AtomicUsize::new(0);
@@ -71,8 +71,6 @@ struct Engine {
     last_tick: Option<Instant>,
     last_action: String,
     tick_counter: u64,
-    prev_r: bool,
-    rewind_auto_remaining: f32,
     rewind_logged: bool,
     /// `true` mientras nosotros estamos dibujando el tinte de rebobinado, para
     /// no borrar un fundido del juego (F10/muerte) al salir del rewind.
@@ -113,8 +111,6 @@ impl Engine {
             last_tick: None,
             last_action: "Sistema listo".to_owned(),
             tick_counter: 0,
-            prev_r: false,
-            rewind_auto_remaining: 0.0,
             rewind_logged: false,
             tint_active: false,
         };
@@ -169,7 +165,6 @@ impl Engine {
         sdk::set_game_clock(14, 0, 0);
         self.schedule.reset();
         self.rewind.clear();
-        self.rewind_auto_remaining = 0.0;
         self.rewind_logged = false;
         let cycle = self.knowledge.next_cycle();
         self.fade.pending = false;
@@ -279,14 +274,12 @@ impl Engine {
         let vel = ped.map(sdk::entity_velocity).unwrap_or([0.0; 3]);
         let health = sdk::player_health();
 
+        // Rewind táctil: el tiempo retrocede exactamente mientras se mantiene
+        // `R`. Al soltarla se detiene y la grabación continúa desde ese punto.
+        // No hay ráfaga automática de 15 s ni salto al snapshot más antiguo.
         let key_r = sdk::key_down(VK_R);
         let key_f9 = sdk::key_down(VK_F9);
         let key_f10 = sdk::key_down(VK_F10);
-        if key_r && !self.prev_r && !self.rewind.is_empty() {
-            self.rewind_auto_remaining =
-                RewindEngine::WINDOW / RewindEngine::REWIND_SPEED;
-        }
-        self.prev_r = key_r;
 
         match self.hud.tick(dt, key_f9, key_f10) {
             HudInput::ToggleOverlay => {}
@@ -313,13 +306,7 @@ impl Engine {
             world: physics_rewind::capture_arc(),
         };
 
-        // Si el buffer se agotó durante la ráfaga, se corta aquí para que el
-        // reloj y el scheduler vuelvan a avanzar en cuanto no quede historia.
-        if self.rewind_auto_remaining > 0.0 && self.rewind.is_empty() {
-            self.rewind_auto_remaining = 0.0;
-        }
-        let rewind_requested =
-            (key_r || self.rewind_auto_remaining > 0.0) && !self.fade.pending;
+        let rewind_requested = key_r && !self.fade.pending;
         let rewound = if let Some(old) = self.rewind.tick(dt, snapshot, rewind_requested) {
             // Primero el mundo completo: vehículos y peds del tráfico, con
             // matrix, velocidad lineal/angular, fuerzas y salud.
@@ -367,9 +354,6 @@ impl Engine {
         } else {
             false
         };
-        if rewind_requested && self.rewind_auto_remaining > 0.0 {
-            self.rewind_auto_remaining = (self.rewind_auto_remaining - dt).max(0.0);
-        }
         let rewind_active = rewound || self.rewind.is_active();
 
         // Feedback visual: tintamos la pantalla mientras se reproduce el

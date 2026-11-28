@@ -112,7 +112,15 @@ fn valid_entity_ptr(ptr: *mut u8) -> bool {
         return false;
     }
     let vtable = unsafe { (ptr as *const *const usize).read_unaligned() };
-    plausible_ptr(vtable as usize) && memory_readable(vtable as *const c_void, 0x18)
+    if !plausible_ptr(vtable as usize) || !memory_readable(vtable as *const c_void, 0x18) {
+        return false;
+    }
+    // `CEntity::m_pReferences` (+0x24): si está corrompida, el juego crashea en
+    // `ResolveReferences()` al borrar la entidad. No restauramos sobre ella.
+    let references = unsafe { (ptr.add(0x24) as *const *const usize).read_unaligned() };
+    references.is_null()
+        || (plausible_ptr(references as usize)
+            && memory_readable(references as *const c_void, 0x08))
 }
 
 /// `CPlaceable::m_matrix` (entity+0x14) puede contener `0xFFFFFFFF` en slots
@@ -122,10 +130,17 @@ fn valid_matrix_ptr(ptr: *const u8) -> bool {
     plausible_ptr(ptr as usize) && memory_readable(ptr as *const c_void, 0x50)
 }
 
-/// Lee `entity+0x14` y devuelve la matrix sólo si es una dirección segura.
+/// Lee `entity+0x14` y devuelve la matrix sólo si es un `CMatrixLink` real.
+/// Además de la memoria legible se comprueba `m_pOwner == entity` (offset
+/// 0x48): una matrix libre/reutilizada puede estar en memoria válida pero ya
+/// pertenecer a otra entidad, y escribir en ella corrompe su reference list.
 fn entity_matrix(ptr: *mut u8) -> Option<*mut u8> {
     let matrix = unsafe { (ptr.add(0x14) as *const *mut u8).read_unaligned() };
-    if valid_matrix_ptr(matrix) {
+    if !valid_matrix_ptr(matrix) {
+        return None;
+    }
+    let owner = unsafe { (matrix.add(0x48) as *const *mut u8).read_unaligned() };
+    if owner == ptr {
         Some(matrix)
     } else {
         None
