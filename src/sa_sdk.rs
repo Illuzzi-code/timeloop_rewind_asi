@@ -125,6 +125,20 @@ pub const ADDR_CARCTRL_CREATE_CAR_FOR_SCRIPT: usize = 0x431F80; // CVehicle* CCa
 pub const ADDR_CPOPULATION_ADD_PED: usize = 0x612710; // CPed* CPopulation::AddPed(ePedType, eModelID, const CVector&, bool)
 pub const ADDR_CPOPULATION_REMOVE_PED: usize = 0x610F20; // void CPopulation::RemovePed(CPed*)
 
+// Pools del mundo (verificados en el binario 1.0 US).
+// `GetVehiclePool` = 0x404560 → `*(0xB74494)`; `GetPedPool` = 0x404550 →
+// `*(0xB74490)`. CPool: +0x00 objetos, +0x04 flags (1 byte/slot, bit 7 =
+// libre), +0x08 capacidad. Stride: `imul ..., 0xA18` en CVehicle::operator new
+// y `imul ..., 0x7C4` en CPedPool::GetAtRef (0x404910).
+pub const ADDR_GET_VEHICLE_POOL: usize = 0x404560;
+pub const ADDR_GET_PED_POOL: usize = 0x404550;
+pub const VEHICLE_POOL_STRIDE: usize = 0xA18;
+pub const PED_POOL_STRIDE: usize = 0x7C4;
+
+// Offsets de física (CEntity 0x38, CPhysical 0x138, CVehicle 0x5A0, CPed 0x79C).
+pub const OFF_HEALTH_VEHICLE: usize = 0x4C0;
+pub const OFF_HEALTH_PED: usize = 0x540;
+
 pub const ADDR_FONT_SET_SCALE: usize = 0x719380; // void CFont::SetScale(float, float)
 pub const ADDR_FONT_SET_COLOR: usize = 0x719430; // void CFont::SetColor(CRGBA)
 pub const ADDR_FONT_INIT_PER_FRAME: usize = 0x719800; // void CFont::InitPerFrame()
@@ -231,6 +245,12 @@ unsafe fn cdecl0(addr: usize) {
 }
 
 #[inline(always)]
+unsafe fn cdecl0_ret<T>(addr: usize) -> T {
+    let f: unsafe extern "C" fn() -> T = std::mem::transmute(addr);
+    f()
+}
+
+#[inline(always)]
 unsafe fn cdecl1(addr: usize, a: u32) {
     let f: unsafe extern "C" fn(u32) = std::mem::transmute(addr);
     f(a);
@@ -314,6 +334,33 @@ impl CVector {
     }
 }
 
+/// Estado físico mínimo de una entidad del mundo, suficiente para que un
+/// rebobinado restaure también la física (no sólo la posición del jugador).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EntityPhysics {
+    pub ptr: usize,
+    pub kind: EntityKind,
+    pub model: i32,
+    /// Posición efectiva (la de la matrix cuando existe).
+    pub pos: [f32; 3],
+    /// Posición guardada en `m_placement`, que `SetPosn` no siempre actualiza.
+    pub placement_pos: [f32; 3],
+    pub heading: f32,
+    /// Base de la matrix (sin tocar los campos `flags`/`type` de RwMatrix).
+    pub right: [f32; 3],
+    pub up: [f32; 3],
+    pub forward: [f32; 3],
+    /// `CPhysical::m_vecMoveSpeed` (+0x44).
+    pub velocity: [f32; 3],
+    /// `CPhysical::m_vecTurnSpeed` (+0x50): velocidad angular real.
+    pub turn_speed: [f32; 3],
+    pub friction_move: [f32; 3],
+    pub friction_turn: [f32; 3],
+    pub force: [f32; 3],
+    pub torque: [f32; 3],
+    pub health: f32,
+}
+
 /// `CSimpleTransform`: posición (0x0) + heading (0xC), tamaño 0x10.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -356,8 +403,9 @@ pub struct CVehicle {
     _rest: [u8; 0x578],
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EntityKind {
+    #[default]
     Vehicle,
     Ped,
 }
@@ -390,6 +438,142 @@ pub fn handle_set_velocity(handle: EntityHandle, vel: [f32; 3]) {
 
 pub fn handle_velocity(handle: EntityHandle) -> [f32; 3] {
     entity_velocity(handle.ptr as *mut c_void)
+}
+
+// ---------------------------------------------------------------------------
+// Captura/restauración de la física del mundo (vehículos y peds)
+// ---------------------------------------------------------------------------
+
+/// Slots ocupados de un `CPool`. Sólo se leen los campos verificados en el
+/// binario; la lectura de flags y objetos se hace con `read_unaligned`.
+unsafe fn pool_slots(get_pool: usize, stride: usize) -> Vec<*mut u8> {
+    let mut out = Vec::new();
+    let pool = cdecl0_ret::<*mut u8>(get_pool);
+    if pool.is_null() {
+        return out;
+    }
+    let objects = (pool as *const *mut u8).read_unaligned();
+    let flags = (pool.add(4) as *const *const u8).read_unaligned();
+    let capacity = (pool.add(8) as *const u32).read_unaligned();
+    if objects.is_null() || flags.is_null() {
+        return out;
+    }
+    let cap = (capacity as usize).min(4096);
+    for i in 0..cap {
+        // `CPool::IsFreeSlotAtIndex`: bit 7 del flag = slot libre.
+        if flags.add(i).read_unaligned() & 0x80 == 0 {
+            out.push(objects.add(i * stride));
+        }
+    }
+    out
+}
+
+unsafe fn read_entity(ptr: *mut u8, kind: EntityKind) -> EntityPhysics {
+    let placement_pos = (ptr.add(0x04) as *const [f32; 3]).read_unaligned();
+    let matrix = (ptr.add(0x14) as *const *mut u8).read_unaligned();
+    let (pos, right, up, forward) = if matrix.is_null() {
+        (placement_pos, [0.0; 3], [0.0; 3], [0.0; 3])
+    } else {
+        (
+            (matrix.add(0x30) as *const [f32; 3]).read_unaligned(),
+            (matrix as *const [f32; 3]).read_unaligned(),
+            (matrix.add(0x10) as *const [f32; 3]).read_unaligned(),
+            (matrix.add(0x20) as *const [f32; 3]).read_unaligned(),
+        )
+    };
+    let health_off = match kind {
+        EntityKind::Vehicle => OFF_HEALTH_VEHICLE,
+        EntityKind::Ped => OFF_HEALTH_PED,
+    };
+    EntityPhysics {
+        ptr: ptr as usize,
+        kind,
+        model: (ptr.add(0x22) as *const u16).read_unaligned() as i32,
+        pos,
+        placement_pos,
+        heading: (ptr.add(0x10) as *const f32).read_unaligned(),
+        right,
+        up,
+        forward,
+        velocity: (ptr.add(0x44) as *const [f32; 3]).read_unaligned(),
+        turn_speed: (ptr.add(0x50) as *const [f32; 3]).read_unaligned(),
+        friction_move: (ptr.add(0x5C) as *const [f32; 3]).read_unaligned(),
+        friction_turn: (ptr.add(0x68) as *const [f32; 3]).read_unaligned(),
+        force: (ptr.add(0x74) as *const [f32; 3]).read_unaligned(),
+        torque: (ptr.add(0x80) as *const [f32; 3]).read_unaligned(),
+        health: (ptr.add(health_off) as *const f32).read_unaligned(),
+    }
+}
+
+/// Captura vehículos y peds actualmente asignados en los pools del juego.
+pub fn capture_world_physics() -> Vec<EntityPhysics> {
+    let mut out = Vec::new();
+    unsafe {
+        for ptr in pool_slots(ADDR_GET_VEHICLE_POOL, VEHICLE_POOL_STRIDE) {
+            if !(ptr as *const *const usize).read_unaligned().is_null() {
+                out.push(read_entity(ptr, EntityKind::Vehicle));
+            }
+        }
+        for ptr in pool_slots(ADDR_GET_PED_POOL, PED_POOL_STRIDE) {
+            if !(ptr as *const *const usize).read_unaligned().is_null() {
+                out.push(read_entity(ptr, EntityKind::Ped));
+            }
+        }
+    }
+    out
+}
+
+/// Punteros y modelos vivos ahora mismo, para no restaurar sobre un slot que
+/// fue liberado y reutilizado por otra entidad mientras se grababa el buffer.
+pub fn live_entity_models() -> std::collections::HashMap<usize, i32> {
+    let mut map = std::collections::HashMap::new();
+    unsafe {
+        for (addr, stride) in [
+            (ADDR_GET_VEHICLE_POOL, VEHICLE_POOL_STRIDE),
+            (ADDR_GET_PED_POOL, PED_POOL_STRIDE),
+        ] {
+            for ptr in pool_slots(addr, stride) {
+                let model = (ptr.add(0x22) as *const u16).read_unaligned() as i32;
+                map.insert(ptr as usize, model);
+            }
+        }
+    }
+    map
+}
+
+/// Restaura posición, orientación, velocidad lineal/angular y salud de una
+/// entidad. La base de la matrix se escribe antes de `SetPosn` para no tocar
+/// los campos internos de `RwMatrix` (flags/type).
+pub fn restore_entity_physics(e: &EntityPhysics) {
+    if e.ptr == 0 {
+        return;
+    }
+    let ptr = e.ptr as *mut u8;
+    unsafe {
+        let matrix = (ptr.add(0x14) as *const *mut u8).read_unaligned();
+        if !matrix.is_null() {
+            (matrix as *mut [f32; 3]).write_unaligned(e.right);
+            (matrix.add(0x10) as *mut [f32; 3]).write_unaligned(e.up);
+            (matrix.add(0x20) as *mut [f32; 3]).write_unaligned(e.forward);
+        }
+        (ptr.add(0x04) as *mut [f32; 3]).write_unaligned(e.placement_pos);
+        (ptr.add(0x10) as *mut f32).write_unaligned(e.heading);
+    }
+    let void_ptr = ptr as *mut c_void;
+    set_entity_position(void_ptr, e.pos);
+    set_entity_velocity(void_ptr, e.velocity);
+    unsafe {
+        (ptr.add(0x50) as *mut [f32; 3]).write_unaligned(e.turn_speed);
+        (ptr.add(0x5C) as *mut [f32; 3]).write_unaligned(e.friction_move);
+        (ptr.add(0x68) as *mut [f32; 3]).write_unaligned(e.friction_turn);
+        (ptr.add(0x74) as *mut [f32; 3]).write_unaligned(e.force);
+        (ptr.add(0x80) as *mut [f32; 3]).write_unaligned(e.torque);
+        let health_off = match e.kind {
+            EntityKind::Vehicle => OFF_HEALTH_VEHICLE,
+            EntityKind::Ped => OFF_HEALTH_PED,
+        };
+        (ptr.add(health_off) as *mut f32).write_unaligned(e.health);
+    }
 }
 
 // ---------------------------------------------------------------------------
