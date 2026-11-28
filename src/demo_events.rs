@@ -195,6 +195,8 @@ impl DemoEvents {
 
     pub fn vehicle_snapshot(&self) -> Option<EntitySnapshot> {
         self.vehicle.map(|handle| EntitySnapshot {
+            ptr: handle.ptr,
+            model: handle.model,
             position: sdk::handle_position(handle),
             velocity: sdk::handle_velocity(handle),
         })
@@ -202,6 +204,8 @@ impl DemoEvents {
 
     pub fn npc_snapshot(&self) -> Option<EntitySnapshot> {
         self.npc.map(|handle| EntitySnapshot {
+            ptr: handle.ptr,
+            model: handle.model,
             position: sdk::handle_position(handle),
             velocity: sdk::handle_velocity(handle),
         })

@@ -7,6 +7,7 @@ mod demo_events;
 mod hud_debug;
 mod knowledge_system;
 mod loop_manager;
+mod physics_rewind;
 mod rewind_engine;
 mod sa_sdk;
 mod schedule_engine;
@@ -300,6 +301,7 @@ impl Engine {
             npc_contacted: self.demo.npc_contacted(),
             clock_sec: self.loop_manager.elapsed(),
             tick: self.tick_counter,
+            world: physics_rewind::capture_arc(),
         };
 
         let rewind_requested =

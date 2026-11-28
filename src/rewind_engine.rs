@@ -1,8 +1,13 @@
 //! Buffer circular de snapshots para el rebobinado táctil.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+use crate::physics_rewind::WorldPhysics;
+
+/// No es `Copy`: cada instante comparte un `Arc` con la física completa del
+/// mundo, de modo que copiar un snapshot sólo copia un puntero.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
     pub player_pos: [f32; 3],
     pub player_vel: [f32; 3],
@@ -13,10 +18,15 @@ pub struct Snapshot {
     pub npc_contacted: bool,
     pub clock_sec: f32,
     pub tick: u64,
+    pub world: Arc<WorldPhysics>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EntitySnapshot {
+    /// Slot original del pool; permite reenlazar el handle del demo tras
+    /// restaurar la física aunque la entidad haya sido recreada.
+    pub ptr: usize,
+    pub model: i32,
     pub position: [f32; 3],
     pub velocity: [f32; 3],
 }
@@ -94,7 +104,7 @@ impl RewindEngine {
                 if self.buffer.len() >= Self::CAPACITY {
                     self.buffer.pop_front();
                 }
-                self.buffer.push_back(snapshot);
+                self.buffer.push_back(snapshot.clone());
             }
         }
         None
