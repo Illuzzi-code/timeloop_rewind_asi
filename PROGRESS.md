@@ -1,6 +1,6 @@
 # Progreso de estabilización
 
-## Estado actual (`v7-effects-rewind`)
+## Estado actual (`v8-safe-pool-capture`)
 
 El plugin compila para `i686-pc-windows-msvc`, pasa los tests del buffer de
 rebobinado y el DLL resultante está copiado en:
@@ -12,7 +12,7 @@ D:\Grand Theft Auto San Andreas\timeloop_rewind_asi.asi
 La etiqueta del build se escribe al arrancar en `timeloop_status.log`:
 
 ```text
-Engine iniciado [v7-effects-rewind] | pistas guardadas: N
+Engine iniciado [v8-safe-pool-capture] | pistas guardadas: N
 Primer tick del motor OK | reloj 00:00 / 30:00
 ```
 
@@ -170,3 +170,33 @@ pendiente de `v7` es confirmar que `R` muestra el tinte cian, que el tráfico y
 las explosiones retroceden a 3x y que no aparece un crash nuevo al restaurar
 efectos. Si aparece uno, revisar primero `REWIND INICIO` (posiciones y conteo
 de explosiones/balas) y después la cola de `CFont` antes de tocar los pools.
+
+## Fix del access violation al capturar objetos (`v8-safe-pool-capture`)
+
+El crash `0xC0000005` en `timeloop_rewind_asi.asi +0x7770` no estaba en
+`CGame::Process` ni en la restauración: el desensamblado del RVA `0x7770`
+mostraba `mov edx,[ecx+38h]` dentro de la captura de la matrix (`@0x30/@0x38`),
+con `ECX = 0xFFFFFFFF`, es decir, `CPlaceable::m_matrix` (entity+`0x14`)
+contenía un valor inválido en un slot marcado como ocupado del object pool.
+
+`CObjectPool` y el stride `0x17C` son correctos (confirmado en `gta-reversed`:
+`VALIDATE_SIZE(CObject, 0x17C)` y `CPool` con objetos en `+0`, flags de 1 byte
+en `+4` y capacidad en `+8`). El fallo era asumir que todo slot ocupado tenía
+una matrix válida.
+
+`v8` añade validación defensiva en `sa_sdk.rs` antes de cualquier lectura:
+
+- `VirtualQuery` comprueba que el rango de memoria está confirmado y legible.
+- `plausible_ptr` descarta direcciones bajas, no alineadas y los patrones
+  típicos de memoria libre (`0xFFFFFFFF`, `0xCDCDCDCD`, `0xDEDEDEDE`, `0xFEEEFEEE`).
+- `pool_slots` valida el pool, los arrays de objetos/flags, la capacidad y cada
+  entidad (incluida su vtable) antes de devolver el slot.
+- `entity_matrix` devuelve `None` para matrices inválidas; la captura usa la
+  posición de placement (o salta la entidad) en vez de leer `+0x30/+0x38`.
+- `restore_entity_physics`, `entity_position`, `set_entity_position` y
+  `set_model_index` aplican las mismas comprobaciones antes de escribir o
+  llamar por vtable.
+
+La prueba en partida debe repetir `R` tras 15 s y comprobar en
+`timeloop_status.log` que aparece `Engine iniciado [v8-safe-pool-capture]`,
+`REWIND INICIO` y `REWIND FIN` sin el access violation.

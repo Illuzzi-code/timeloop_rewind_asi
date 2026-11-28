@@ -27,6 +27,109 @@ extern "system" {
         thread_id: *mut u32,
     ) -> *mut c_void;
     fn CloseHandle(handle: *mut c_void) -> i32;
+    fn VirtualQuery(
+        address: *const c_void,
+        buffer: *mut MemoryBasicInformation,
+        length: usize,
+    ) -> usize;
+}
+
+/// Estructura Win32 de 28 bytes en x86, usada para validar que un puntero leído
+/// del juego apunta a memoria confirmada y legible antes de dereferenciarlo.
+#[repr(C)]
+#[derive(Default)]
+struct MemoryBasicInformation {
+    base_address: *mut c_void,
+    allocation_base: *mut c_void,
+    allocation_protect: u32,
+    region_size: usize,
+    state: u32,
+    protect: u32,
+    region_type: u32,
+}
+
+const MEM_COMMIT: u32 = 0x1000;
+const PAGE_GUARD: u32 = 0x100;
+const PAGE_NOACCESS: u32 = 0x01;
+
+/// `true` si el rango `[ptr, ptr + len)` está en regiones confirmadas y legibles.
+/// Evita `0xC0000005` cuando un slot del pool contiene un puntero basura.
+fn memory_readable(ptr: *const c_void, len: usize) -> bool {
+    if ptr.is_null() || len == 0 {
+        return false;
+    }
+    let mut address = ptr as usize;
+    let end = match address.checked_add(len) {
+        Some(v) => v,
+        None => return false,
+    };
+    let mut info = MemoryBasicInformation::default();
+    let size = core::mem::size_of::<MemoryBasicInformation>();
+    while address < end {
+        let returned = unsafe {
+            VirtualQuery(
+                address as *const c_void,
+                &mut info,
+                size,
+            )
+        };
+        if returned != size || info.state != MEM_COMMIT {
+            return false;
+        }
+        let protect = info.protect;
+        if protect == 0 || (protect & PAGE_NOACCESS) != 0 || (protect & PAGE_GUARD) != 0 {
+            return false;
+        }
+        let region_start = info.base_address as usize;
+        let region_end = match region_start.checked_add(info.region_size) {
+            Some(v) => v,
+            None => return false,
+        };
+        if region_start > address || region_end <= address {
+            return false;
+        }
+        address = region_end;
+    }
+    true
+}
+
+/// Los punteros válidos del juego están por encima de la zona reservada por
+/// Windows y son alineados a 4 bytes; valores como `0xFFFFFFFF` o `0xCDCDCDCD`
+/// son basura de pools sin inicializar y nunca deben dereferenciarse.
+fn plausible_ptr(ptr: usize) -> bool {
+    ptr >= 0x10000
+        && ptr < 0x7FFF_FFFF
+        && ptr & 3 == 0
+        && ptr != 0xFFFF_FFFF
+        && ptr != 0xCDCD_CDCD
+        && ptr != 0xDEDE_DEDE
+        && ptr != 0xFEEE_FEEE
+}
+
+/// Entidad de pool utilizable: memoria legible y vtable también legible.
+fn valid_entity_ptr(ptr: *mut u8) -> bool {
+    if !plausible_ptr(ptr as usize) || !memory_readable(ptr as *const c_void, 0x90) {
+        return false;
+    }
+    let vtable = unsafe { (ptr as *const *const usize).read_unaligned() };
+    plausible_ptr(vtable as usize) && memory_readable(vtable as *const c_void, 0x18)
+}
+
+/// `CPlaceable::m_matrix` (entity+0x14) puede contener `0xFFFFFFFF` en slots
+/// recién liberados o entidades sin rwObject; antes de leer/escribir su matrix
+/// hay que comprobar que apunta a una `CMatrixLink` real (0x48 bytes útiles).
+fn valid_matrix_ptr(ptr: *const u8) -> bool {
+    plausible_ptr(ptr as usize) && memory_readable(ptr as *const c_void, 0x50)
+}
+
+/// Lee `entity+0x14` y devuelve la matrix sólo si es una dirección segura.
+fn entity_matrix(ptr: *mut u8) -> Option<*mut u8> {
+    let matrix = unsafe { (ptr.add(0x14) as *const *mut u8).read_unaligned() };
+    if valid_matrix_ptr(matrix) {
+        Some(matrix)
+    } else {
+        None
+    }
 }
 
 /// Instala el hook de `CGame::Process` y devuelve el trampoline original.
@@ -552,21 +655,32 @@ pub fn find_entity_by_model_near(
 /// binario; la lectura de flags y objetos se hace con `read_unaligned`.
 unsafe fn pool_slots(get_pool: usize, stride: usize) -> Vec<*mut u8> {
     let mut out = Vec::new();
+    if stride == 0 {
+        return out;
+    }
     let pool = cdecl0_ret::<*mut u8>(get_pool);
-    if pool.is_null() {
+    if !plausible_ptr(pool as usize) || !memory_readable(pool as *const c_void, 0x0C) {
         return out;
     }
     let objects = (pool as *const *mut u8).read_unaligned();
     let flags = (pool.add(4) as *const *const u8).read_unaligned();
     let capacity = (pool.add(8) as *const u32).read_unaligned();
-    if objects.is_null() || flags.is_null() {
+    let cap = (capacity as usize).min(4096);
+    if cap == 0
+        || !plausible_ptr(objects as usize)
+        || !plausible_ptr(flags as usize)
+        || !memory_readable(flags as *const c_void, cap)
+    {
         return out;
     }
-    let cap = (capacity as usize).min(4096);
     for i in 0..cap {
         // `CPool::IsFreeSlotAtIndex`: bit 7 del flag = slot libre.
-        if flags.add(i).read_unaligned() & 0x80 == 0 {
-            out.push(objects.add(i * stride));
+        if flags.add(i).read_unaligned() & 0x80 != 0 {
+            continue;
+        }
+        let entity = objects.add(i * stride);
+        if valid_entity_ptr(entity) {
+            out.push(entity);
         }
     }
     out
@@ -575,7 +689,7 @@ unsafe fn pool_slots(get_pool: usize, stride: usize) -> Vec<*mut u8> {
 unsafe fn read_entity(ptr: *mut u8, kind: EntityKind) -> EntityPhysics {
     let placement_pos = (ptr.add(0x04) as *const [f32; 3]).read_unaligned();
     let matrix = (ptr.add(0x14) as *const *mut u8).read_unaligned();
-    let (pos, right, up, forward) = if matrix.is_null() {
+    let (pos, right, up, forward) = if !valid_matrix_ptr(matrix) {
         (placement_pos, [0.0; 3], [0.0; 3], [0.0; 3])
     } else {
         (
@@ -616,19 +730,19 @@ pub fn capture_world_physics() -> Vec<EntityPhysics> {
     let mut out = Vec::new();
     unsafe {
         for ptr in pool_slots(ADDR_GET_VEHICLE_POOL, VEHICLE_POOL_STRIDE) {
-            if !(ptr as *const *const usize).read_unaligned().is_null() {
+            if entity_matrix(ptr).is_some() {
                 out.push(read_entity(ptr, EntityKind::Vehicle));
             }
         }
         for ptr in pool_slots(ADDR_GET_PED_POOL, PED_POOL_STRIDE) {
-            if !(ptr as *const *const usize).read_unaligned().is_null() {
+            if entity_matrix(ptr).is_some() {
                 out.push(read_entity(ptr, EntityKind::Ped));
             }
         }
         // Los proyectiles son CObject del object pool; capturarlos aquí hace
         // que una bala en vuelo también retroceda si sigue viva en el slot.
         for ptr in pool_slots(ADDR_GET_OBJECT_POOL, OBJECT_POOL_STRIDE) {
-            if !(ptr as *const *const usize).read_unaligned().is_null() {
+            if entity_matrix(ptr).is_some() {
                 out.push(read_entity(ptr, EntityKind::Object));
             }
         }
@@ -771,9 +885,16 @@ pub fn restore_entity_physics(e: &EntityPhysics) {
         return;
     }
     let ptr = e.ptr as *mut u8;
+    let needed = match e.kind {
+        EntityKind::Vehicle => OFF_HEALTH_VEHICLE + 4,
+        EntityKind::Ped => OFF_HEALTH_PED + 4,
+        EntityKind::Object => 0x90,
+    };
+    if !valid_entity_ptr(ptr) || !memory_readable(ptr as *const c_void, needed) {
+        return;
+    }
     unsafe {
-        let matrix = (ptr.add(0x14) as *const *mut u8).read_unaligned();
-        if !matrix.is_null() {
+        if let Some(matrix) = entity_matrix(ptr) {
             (matrix as *mut [f32; 3]).write_unaligned(e.right);
             (matrix.add(0x10) as *mut [f32; 3]).write_unaligned(e.up);
             (matrix.add(0x20) as *mut [f32; 3]).write_unaligned(e.forward);
@@ -818,38 +939,39 @@ pub fn find_player_ped() -> Option<*mut c_void> {
 /// Posición efectiva: si hay matrix vinculada se lee de ella (offset 0x30),
 /// si no, de `m_placement.m_vPosn` (offset 0x04).
 pub fn entity_position(ptr: *mut c_void) -> [f32; 3] {
-    if ptr.is_null() {
+    let entity = ptr as *mut u8;
+    if !valid_entity_ptr(entity) {
         return [0.0; 3];
     }
     unsafe {
-        let matrix = *(ptr.add(0x14) as *const *mut c_void);
-        if matrix.is_null() {
-            *(ptr.add(0x04) as *const [f32; 3])
-        } else {
-            *(matrix.add(0x30) as *const [f32; 3])
+        match entity_matrix(entity) {
+            Some(matrix) => (matrix.add(0x30) as *const [f32; 3]).read_unaligned(),
+            None => (entity.add(0x04) as *const [f32; 3]).read_unaligned(),
         }
     }
 }
 
 /// `CPhysical::m_vecMoveSpeed` (offset 0x44).
 pub fn entity_velocity(ptr: *mut c_void) -> [f32; 3] {
-    if ptr.is_null() {
+    let entity = ptr as *mut u8;
+    if !valid_entity_ptr(entity) {
         return [0.0; 3];
     }
-    unsafe { *(ptr.add(0x44) as *const [f32; 3]) }
+    unsafe { (entity.add(0x44) as *const [f32; 3]).read_unaligned() }
 }
 
 pub fn set_entity_velocity(ptr: *mut c_void, vel: [f32; 3]) {
-    if ptr.is_null() {
+    let entity = ptr as *mut u8;
+    if !valid_entity_ptr(entity) {
         return;
     }
     unsafe {
-        *(ptr.add(0x44) as *mut [f32; 3]) = vel;
+        (entity.add(0x44) as *mut [f32; 3]).write_unaligned(vel);
     }
 }
 
 pub fn set_entity_position(ptr: *mut c_void, pos: [f32; 3]) {
-    if ptr.is_null() {
+    if !valid_entity_ptr(ptr as *mut u8) {
         return;
     }
     unsafe {
@@ -901,7 +1023,8 @@ pub fn has_model_loaded(model: i32) -> bool {
     }
     unsafe {
         let array = *(ADDR_STREAMING_INFO_PTR_REF as *const *mut u8);
-        if array.is_null() {
+        let needed = model as usize * 0x14 + 0x14;
+        if !plausible_ptr(array as usize) || !memory_readable(array as *const c_void, needed) {
             return false;
         }
         // sizeof(CStreamingInfo) == 0x14; m_nLoadState == 0x10;
@@ -932,8 +1055,11 @@ pub fn set_model_index(ptr: *mut c_void, model: i32) {
     }
     unsafe {
         let vtable = *(ptr as *const *const usize);
+        if !plausible_ptr(vtable as usize) || !memory_readable(vtable as *const c_void, 0x18) {
+            return;
+        }
         let method = *vtable.add(5);
-        if method != 0 {
+        if plausible_ptr(method) && memory_readable(method as *const c_void, 0x10) {
             thiscall1(method, ptr, model as u32);
         }
     }
