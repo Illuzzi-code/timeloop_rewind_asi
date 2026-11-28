@@ -59,7 +59,7 @@ Detalles de alcance:
 - Los handles del demo se reenlazan con la entidad restaurada; si ya no existe
   se busca por modelo y posición antes de spawnear una copia.
 - **No se rebobinan** proyectiles, explosiones, objetos del mundo, daño de
-  puertas ruedas ni estados internos de ia/tasks. Esa es la frontera actual del
+  puertas/ruedas ni estados internos de IA/tasks. Esa es la frontera actual del
   sistema.
 
 `timeloop_status.log` registra `REWIND INICIO` y `REWIND FIN` con el instante,
