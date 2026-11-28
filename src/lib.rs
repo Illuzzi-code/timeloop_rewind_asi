@@ -28,7 +28,7 @@ use winapi::um::winuser::{VK_F10, VK_F9};
 const VK_R: i32 = 0x52;
 
 /// Etiqueta visible en `timeloop_status.log` para confirmar qué build cargó.
-const BUILD_TAG: &str = "v6-visible-rewind";
+const BUILD_TAG: &str = "v7-effects-rewind";
 
 static ENGINE: OnceLock<Mutex<Engine>> = OnceLock::new();
 static ORIGINAL_PROCESS: AtomicUsize = AtomicUsize::new(0);
@@ -343,11 +343,13 @@ impl Engine {
             sdk::set_weather(old.weather);
             if !self.rewind_logged {
                 sdk::status_log(&format!(
-                    "REWIND INICIO | t={:.1}s | snapshot {} entidades | restauradas {} | recreadas {} | pos {:.1},{:.1},{:.1} -> {:.1},{:.1},{:.1}",
+                    "REWIND INICIO | t={:.1}s | snapshot {} entidades | restauradas {} | recreadas {} | explosions {} | balas {} | pos {:.1},{:.1},{:.1} -> {:.1},{:.1},{:.1}",
                     old.clock_sec,
                     old.world.len(),
                     restore.restored,
                     restore.respawned,
+                    restore.explosions,
+                    restore.projectiles,
                     pos[0], pos[1], pos[2],
                     old.player_pos[0], old.player_pos[1], old.player_pos[2]
                 ));
