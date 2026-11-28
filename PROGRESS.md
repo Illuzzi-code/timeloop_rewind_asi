@@ -1,64 +1,98 @@
-# Progreso de estabilizacion
+# Progreso de estabilización
 
-## Estado
+## Estado actual (`v4-physics-rewind`)
 
-El proyecto ya compila para `i686-pc-windows-msvc` y el plugin se carga desde el
-loader ASI. El arranque queda registrado en `timeloop_status.log`.
+El plugin compila para `i686-pc-windows-msvc`, pasa los tests del buffer de
+rebobinado y el DLL resultante está copiado en:
 
-## Correcciones aplicadas
+```text
+D:\Grand Theft Auto San Andreas\timeloop_rewind_asi.asi
+```
 
-- Se eliminó `CFont::InitPerFrame` del HUD. El frame del juego ya inicializa el
-  buffer de fuentes antes de ejecutar el detour.
-- El HUD usa coordenadas de píxel de GTA SA y texto ASCII seguro para `CFont`.
-- Los shims `__thiscall` conservan el convenio de limpieza del callee y no
-  agregan una limpieza manual de pila despues de `call`.
-- El demo solicita modelos de streaming y reintenta el spawn en `on_update`
-  sin llamar a `LoadAllRequestedModels` desde cada frame.
-- El vehiculo usa `CCarCtrl::CreateCarForScript` y el NPC usa
-  `CPopulation::AddPed`.
-- Los identificadores usan `MISSION=2` para vehiculos y `CIVMALE=1` para NPC.
-- La entidad vehiculo se elimina con `CWorld::Remove` y su destructor virtual
-  con el flag de borrado. Los peds usan `CPopulation::RemovePed`.
-- Se quitaron llamadas redundantes a `SetModelIndex` y al congelamiento natural
-  del reloj; el motor reescribe el reloj en cada frame.
-- Se añadieron logs de inicio y fin de eventos y de resultados de spawn.
+La etiqueta del build se escribe al arrancar en `timeloop_status.log`:
 
-## Verificacion
+```text
+Engine iniciado [v4-physics-rewind] | pistas guardadas: N
+Primer tick del motor OK | reloj 00:00 / 30:00
+```
 
-El reporte más reciente sitúa el fallo en `CFont::RenderFontBuffer` y
-`__rwD3D9Im2DRenderIndexedPrimitive`, mientras se procesa el buffer de texto
-nativo. Se redujo el HUD visible a una sola línea corta por frame para limitar
-el texto encolado; los detalles siguen disponibles en `timeloop_status.log` y
-en la salida de depuración.
+La verificación **dentro del juego** de este build concreto sigue pendiente. El
+build anterior (`v3`) ya había resuelto el crash de `CGame::Process` a los
+5/10 s y el de `CPopulation::AddPed` al spawnear el NPC lejos del jugador.
 
-Un segundo crash reportó `CPopulation::AddPed` al crear el NPC en
-`2740,-1190,8`, mientras el vehículo del demo estaba cerca de
-`2498,-1661,14`. Para no invocar el creador de peds fuera del área activa, el
-NPC ahora aparece junto al jugador. El rebobinado también tenía dos problemas:
-una pulsación corta consumía sólo un snapshot y el evento seguía moviendo el
-vehículo hacia delante. Una pulsación de `R` ahora activa una ráfaga de hasta
-15 s a velocidad 5x, congela las actualizaciones de eventos y restaura la
-posición/velocidad del vehículo y NPC del demo junto al jugador.
+## Cambios del build v4
 
-Esta versión no pretende rebobinar todavía todo el mundo de GTA SA: tráfico
-aleatorio, peatones ajenos al demo, proyectiles y explosiones requieren un
-sistema de captura/creación/destrucción del mundo independiente.
+- `physics_rewind.rs` captura el estado físico de **vehículos y peds de los
+  pools del juego** cada 50 ms y lo guarda compartido (`Arc`) dentro de cada
+  snapshot del buffer de 300 entradas (15 s).
+- Se restauran posición efectiva y `m_placement`, heading, base de la matrix
+  (rotación real), velocidad lineal, velocidad angular, velocidades de
+  fricción, fuerzas, torque y salud.
+- El slot original se reutiliza si sigue asignado con el mismo modelo. Un
+  vehículo desaparecido se recrea sólo si su modelo está cargado y estaba a
+  menos de 150 m del jugador; un ped desaparecido no se recrea.
+- Los handles del demo se reenlazan con la entidad ya restaurada, buscando por
+  modelo/posición antes de crear una copia. Así no aparecen coches duplicados.
+- `LoopManager::rewind_to` y `ScheduleEngine::seek` devuelven reloj y eventos al
+  instante del snapshot. Las flags de entrega/contacto también se restauran.
+- Una pulsación de `R` activa una ráfaga de hasta 15 s de juego a velocidad 5x.
+  Durante la ráfaga el reloj, el scheduler y la detección de muerte quedan
+  congelados; al agotarse el buffer la ráfaga se corta y el ciclo continúa.
+- `timeloop_status.log` registra `REWIND INICIO` y `REWIND FIN` con el instante,
+  entidades del snapshot, entidades restauradas y recreadas.
+- El HUD sigue en una sola línea —necesario para no repetir el crash del buffer
+  de fuentes— pero ahora incluye `B<s>` con los segundos de historia disponible.
 
-Comandos exactos:
+## Verificación estática realizada
+
+- Pools: `GetVehiclePool` (`0x404560`) y `GetPedPool` (`0x404550`) leídos del
+  propio `gta_sa.exe` 1.0 US; CPool con objetos en `+0`, flags en `+4`
+  (bit 7 = slot libre) y capacidad en `+8`.
+- Stride de slots verificado en el binario: `0xA18` para vehículos
+  (`CVehicle::operator new`) y `0x7C4` para peds (`CPedPool::GetAtRef`).
+- Offset de modelo `0x22` y salud de peds `0x540` confirmados con
+  `gta-reversed`/MTA; salud de vehículos `0x4C0` (MTA lo anota como byte 1216).
+- Velocidades físicas confirmadas en `CPhysical`: `m_vecMoveSpeed` `0x44`,
+  `m_vecTurnSpeed` `0x50`, fricción/fuerza/torque `0x5C`, `0x68`, `0x74`, `0x80`.
+- `cargo build --release` y `cargo test --release` terminan sin errores.
+
+## Historial de crashes ya corregidos
+
+- Crash a los 5/10 s en `CGame::Process`: resuelto; toda la lógica quedó dentro
+  del detour del hilo principal y el engine usa `try_lock`.
+- Crash en `CFont::RenderFontBuffer` / `RenderIndexedPrimitive`: mitigado con un
+  HUD de una sola línea y sin llamadas adicionales a `CFont::InitPerFrame`.
+- Crash en `CPopulation::AddPed`: mitigado spawneando el NPC junto al jugador y
+  esperando a que el modelo esté cargado.
+- El reloj natural no se congela mediante `CClock::ms_nMillisecondsPerGameMinute`;
+  el motor lo reescribe cada frame con valores normales.
+
+## Frontera actual del rebobinado
+
+Se rebobinan jugador, vehículos y peds. **No** se rebobinan proyectiles,
+explosiones, objetos del mundo, daño de puertas/ruedas, tareas de IA ni el
+estado de los streams. Los peds borrados no vuelven a aparecer para no alterar
+la población aleatoria. Esa es la limitación deliberada de esta versión.
+
+## Comandos exactos
 
 ```powershell
 $env:PATH="$env:USERPROFILE\.cargo\bin;$env:PATH"
+cd C:\Users\Ericson\timeloop_rewind_asi
 cargo build --release
+cargo test --release
 Copy-Item target\i686-pc-windows-msvc\release\timeloop_rewind_asi.dll `
   "D:\Grand Theft Auto San Andreas\timeloop_rewind_asi.asi"
 ```
 
-Despues de ejecutar el juego se revisan:
+Después de ejecutar el juego se revisan:
 
-- `D:\Grand Theft Auto San Andreas\timeloop_status.log`
-- `D:\Grand Theft Auto San Andreas\timeloop_save.json`
+```text
+D:\Grand Theft Auto San Andreas\timeloop_status.log
+D:\Grand Theft Auto San Andreas\timeloop_save.json
+```
 
-La prueba pendiente es confirmar dentro del juego que el vaciado del buffer de
-fuentes no vuelve a provocar el crash. Si persiste, desactivar temporalmente
-el render CFont y mover el HUD a una fase segura de render será el siguiente
-paso de diagnóstico.
+La prueba pendiente es confirmar en partida que `R` retrocede también el tráfico
+y que el HUD con `B<s>` no vuelve a provocar el crash del buffer de fuentes. Si
+aparece un crash nuevo, el próximo paso es revisar la cola de `CFont` antes de
+tocar los pools.
