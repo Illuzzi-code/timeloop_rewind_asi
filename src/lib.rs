@@ -304,16 +304,37 @@ impl Engine {
             world: physics_rewind::capture_arc(),
         };
 
+        // Si el buffer se agotó durante la ráfaga, se corta aquí para que el
+        // reloj y el scheduler vuelvan a avanzar en cuanto no quede historia.
+        if self.rewind_auto_remaining > 0.0 && self.rewind.is_empty() {
+            self.rewind_auto_remaining = 0.0;
+        }
         let rewind_requested =
             (key_r || self.rewind_auto_remaining > 0.0) && !self.fade.pending;
         let rewound = if let Some(old) = self.rewind.tick(dt, snapshot, rewind_requested) {
+            // Primero el mundo completo: vehículos y peds del tráfico, con
+            // matrix, velocidad lineal/angular, fuerzas y salud.
+            let restore = old.world.restore();
             if let Some(p) = ped {
                 sdk::set_entity_position(p, old.player_pos);
                 sdk::set_entity_velocity(p, old.player_vel);
                 sdk::set_player_health(old.player_health);
             }
-            self.demo.rewind_to(old.vehicle, old.npc, old.player_pos);
-            self.set_action(format!("Rebobinando ... t{}", old.tick));
+            self.demo.rewind_to(
+                old.vehicle,
+                old.npc,
+                old.player_pos,
+                old.vehicle_delivered,
+                old.npc_contacted,
+            );
+            // El reloj y los eventos vuelven al instante del snapshot; sin
+            // esto el coche del demo seguiría avanzando hacia la entrega.
+            self.loop_manager.rewind_to(old.clock_sec);
+            self.schedule.seek(old.clock_sec);
+            self.set_action(format!(
+                "Rebobinando t{} | {} entidades",
+                old.tick, restore.restored
+            ));
             true
         } else {
             false
@@ -321,14 +342,15 @@ impl Engine {
         if rewind_requested && self.rewind_auto_remaining > 0.0 {
             self.rewind_auto_remaining = (self.rewind_auto_remaining - dt).max(0.0);
         }
+        let rewind_active = rewound || self.rewind.is_active();
 
-        self.loop_manager.set_frozen(rewound);
-        let expired = if rewound {
+        self.loop_manager.set_frozen(rewind_active);
+        let expired = if rewind_active {
             false
         } else {
             self.loop_manager.tick(dt)
         };
-        let dead = !rewound && health <= 0.0;
+        let dead = !rewind_active && health <= 0.0;
         if expired || dead {
             self.set_action(if dead {
                 "Jugador caido: reiniciando"
@@ -338,7 +360,7 @@ impl Engine {
             self.request_reset();
         }
 
-        if !self.fade.pending && !rewound {
+        if !self.fade.pending && !rewind_active {
             let transitions = self.schedule.tick(self.loop_manager.elapsed(), expired);
             self.handle_transitions(transitions, dt, pos);
         }
@@ -347,7 +369,7 @@ impl Engine {
         let (h, m, s) = self.loop_manager.game_clock();
         sdk::set_game_clock(h, m, s);
 
-        let state = if rewound || self.rewind.is_active() {
+        let state = if rewind_active {
             "REWIND"
         } else if self.fade.pending {
             "RESET"

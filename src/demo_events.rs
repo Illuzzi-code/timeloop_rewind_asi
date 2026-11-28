@@ -211,49 +211,31 @@ impl DemoEvents {
         })
     }
 
+    /// Reenlaza los handles del demo con el mundo ya restaurado por
+    /// `WorldPhysics::restore`. No se crea una entidad nueva si el motor ya
+    /// recolocó la original; el spawn queda como último recurso.
     pub fn rewind_to(
         &mut self,
         vehicle_snapshot: Option<EntitySnapshot>,
         npc_snapshot: Option<EntitySnapshot>,
         player_pos: [f32; 3],
+        vehicle_delivered: bool,
+        npc_contacted: bool,
     ) {
-        match vehicle_snapshot {
-            Some(snapshot) => {
-                if self.vehicle.is_none()
-                    && distance_squared(player_pos, snapshot.position) <= 100.0 * 100.0
-                {
-                    self.vehicle = sdk::spawn_vehicle(sdk::MODEL_INFERNUS, snapshot.position);
-                }
-                if let Some(vehicle) = self.vehicle {
-                    sdk::handle_set_position(vehicle, snapshot.position);
-                    sdk::handle_set_velocity(vehicle, snapshot.velocity);
-                }
-            }
-            None => {
-                if let Some(vehicle) = self.vehicle.take() {
-                    sdk::delete_entity(vehicle);
-                }
-            }
-        }
-
-        match npc_snapshot {
-            Some(snapshot) => {
-                if self.npc.is_none()
-                    && distance_squared(player_pos, snapshot.position) <= 100.0 * 100.0
-                {
-                    self.npc = sdk::spawn_ped(sdk::MODEL_MALE01, snapshot.position);
-                }
-                if let Some(npc) = self.npc {
-                    sdk::handle_set_position(npc, snapshot.position);
-                    sdk::handle_set_velocity(npc, snapshot.velocity);
-                }
-            }
-            None => {
-                if let Some(npc) = self.npc.take() {
-                    sdk::delete_entity(npc);
-                }
-            }
-        }
+        self.vehicle = rebind_entity(
+            self.vehicle,
+            vehicle_snapshot,
+            sdk::EntityKind::Vehicle,
+            player_pos,
+        );
+        self.npc = rebind_entity(
+            self.npc,
+            npc_snapshot,
+            sdk::EntityKind::Ped,
+            player_pos,
+        );
+        self.vehicle_delivered = vehicle_delivered;
+        self.npc_contacted = npc_contacted;
     }
 
     pub fn vehicle_alive(&self) -> bool {
@@ -271,6 +253,50 @@ impl DemoEvents {
     pub fn npc_contacted(&self) -> bool {
         self.npc_contacted
     }
+}
+
+fn rebind_entity(
+    current: Option<EntityHandle>,
+    snapshot: Option<EntitySnapshot>,
+    kind: sdk::EntityKind,
+    player_pos: [f32; 3],
+) -> Option<EntityHandle> {
+    let snap = match snapshot {
+        Some(s) => s,
+        None => {
+            if let Some(handle) = current {
+                sdk::delete_entity(handle);
+            }
+            return None;
+        }
+    };
+
+    // El caso normal: el slot original sigue vivo y `WorldPhysics::restore` ya
+    // restauró su matrix, velocidad angular y salud. No se vuelve a tocar.
+    if let Some(handle) = current {
+        if sdk::handle_alive(handle) && handle.ptr == snap.ptr {
+            return Some(handle);
+        }
+    }
+
+    // El slot pudo liberarse y el motor haber recreado la entidad en otro
+    // slot; la buscamos por modelo y posición antes de spawnear una copia.
+    if let Some(handle) = sdk::find_entity_by_model_near(kind, snap.model, snap.position, 40.0) {
+        return Some(handle);
+    }
+
+    if distance_squared(player_pos, snap.position) <= 100.0 * 100.0 {
+        let spawned = match kind {
+            sdk::EntityKind::Vehicle => sdk::spawn_vehicle(snap.model, snap.position),
+            sdk::EntityKind::Ped => sdk::spawn_ped(snap.model, snap.position),
+        };
+        if let Some(handle) = spawned {
+            sdk::handle_set_position(handle, snap.position);
+            sdk::handle_set_velocity(handle, snap.velocity);
+            return Some(handle);
+        }
+    }
+    None
 }
 
 fn distance_squared(a: [f32; 3], b: [f32; 3]) -> f32 {
