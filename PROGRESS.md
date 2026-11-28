@@ -1,6 +1,6 @@
 # Progreso de estabilización
 
-## Estado actual (`v4-physics-rewind`)
+## Estado actual (`v5-pedtype-fix`)
 
 El plugin compila para `i686-pc-windows-msvc`, pasa los tests del buffer de
 rebobinado y el DLL resultante está copiado en:
@@ -12,13 +12,44 @@ D:\Grand Theft Auto San Andreas\timeloop_rewind_asi.asi
 La etiqueta del build se escribe al arrancar en `timeloop_status.log`:
 
 ```text
-Engine iniciado [v4-physics-rewind] | pistas guardadas: N
+Engine iniciado [v5-pedtype-fix] | pistas guardadas: N
 Primer tick del motor OK | reloj 00:00 / 30:00
 ```
 
 La verificación **dentro del juego** de este build concreto sigue pendiente. El
-build anterior (`v3`) ya había resuelto el crash de `CGame::Process` a los
-5/10 s y el de `CPopulation::AddPed` al spawnear el NPC lejos del jugador.
+build anterior (`v4`) ya había resuelto el crash de `CGame::Process` a los
+5/10 s y el del buffer de fuentes; `v5` corrige el crash del NPC a los 20 s.
+
+## Cambio del build v5: crash de `CPopulation::AddPed` a los 20 s
+
+El jugador reportó:
+
+```text
+0x006129E1 in gta_sa.exe (+0x2129e1) = CPopulation::AddPed+0x2d1
+0xC0000005: Access violation reading location 0x00000014
+```
+
+Causa raíz: `PED_TYPE_CIVMALE` estaba definido como `1` en `sa_sdk.rs`, pero en
+`ePedType` de GTA SA 1.0 US los valores son:
+
+```text
+PLAYER1=0, PLAYER2=1, PLAYER_NETWORK=2, PLAYER_UNUSED=3,
+CIVMALE=4, CIVFEMALE=5, COP=6 ...
+```
+
+Con `pedType = 1` (`PLAYER2`), `CPopulation::AddPed` no entra en ningún caso del
+`switch` que construye el ped; el puntero queda nulo y justo después ejecuta
+`ped->SetPosn(createAtPos)` (gta-reversed marca ese punto como `0x6129D9`). La
+lectura de `m_pMatrix` en `+0x14` sobre `NULL` produce exactamente el acceso a
+`0x00000014` en `0x6129E1`. El crash coincide con el evento del NPC, que arranca
+a los 20 s, por lo que **no es un fallo de Project2DFX ni de `popcycle.dat`**:
+las direcciones del backtrace que mencionan `TimedObjectsDrawDistance` son
+ruido de otros plugins.
+
+Corrección: `PED_TYPE_CIVMALE = 4` y comentario con la tabla de `ePedType` en
+`src/sa_sdk.rs`. El modelo del contacto sigue siendo `MODEL_MALE01 = 7` y la
+llamada mantiene `makeWander = false`, igual que el ejemplo de
+`CPopulation::AddPed(PED_TYPE_CIVMALE, MODEL_MALE01, ...)` de gta-reversed.
 
 ## Cambios del build v4
 
@@ -62,8 +93,9 @@ build anterior (`v3`) ya había resuelto el crash de `CGame::Process` a los
   del detour del hilo principal y el engine usa `try_lock`.
 - Crash en `CFont::RenderFontBuffer` / `RenderIndexedPrimitive`: mitigado con un
   HUD de una sola línea y sin llamadas adicionales a `CFont::InitPerFrame`.
-- Crash en `CPopulation::AddPed`: mitigado spawneando el NPC junto al jugador y
-  esperando a que el modelo esté cargado.
+- Crash en `CPopulation::AddPed`: primero se mitigó spawneando el NPC junto al
+  jugador y esperando a que el modelo esté cargado; la causa definitiva era el
+  `ePedType` erróneo y se corrigió en `v5` (`CIVMALE = 4`).
 - El reloj natural no se congela mediante `CClock::ms_nMillisecondsPerGameMinute`;
   el motor lo reescribe cada frame con valores normales.
 
@@ -92,7 +124,8 @@ D:\Grand Theft Auto San Andreas\timeloop_status.log
 D:\Grand Theft Auto San Andreas\timeloop_save.json
 ```
 
-La prueba pendiente es confirmar en partida que `R` retrocede también el tráfico
-y que el HUD con `B<s>` no vuelve a provocar el crash del buffer de fuentes. Si
-aparece un crash nuevo, el próximo paso es revisar la cola de `CFont` antes de
-tocar los pools.
+La prueba pendiente es confirmar en partida que el NPC aparece al llegar a
+20 s, que se desbloquea `clue_puerto_codigo`, que `R` retrocede también el
+tráfico y que el HUD con `B<s>` no vuelve a provocar el crash del buffer de
+fuentes. Si aparece un crash nuevo, el próximo paso es revisar la cola de
+`CFont` antes de tocar los pools.
