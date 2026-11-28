@@ -681,6 +681,11 @@ pub fn restore_explosion(e: &ExplosionSnapshot) {
     let p = (ADDR_EXPLOSIONS + e.index * EXPLOSION_STRIDE) as *mut u8;
     unsafe {
         (p as *mut i32).write_unaligned(e.kind);
+        // Los punteros creator/victim pueden apuntar a una entidad borrada
+        // desde el snapshot. Reactivar el contador con esos punteros haría que
+        // `CExplosion::Update()` los desreferenciara; los dejamos a null.
+        (p.add(0x18) as *mut usize).write_unaligned(0);
+        (p.add(0x1C) as *mut usize).write_unaligned(0);
         (p.add(0x04) as *mut [f32; 3]).write_unaligned(e.pos);
         (p as *mut f32).add(4).write_unaligned(e.radius);
         (p as *mut f32).add(5).write_unaligned(e.propagation);
