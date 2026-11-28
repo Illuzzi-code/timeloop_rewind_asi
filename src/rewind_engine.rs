@@ -17,6 +17,9 @@ pub struct Snapshot {
     pub vehicle_delivered: bool,
     pub npc_contacted: bool,
     pub clock_sec: f32,
+    /// `CWeather::New` en el instante del snapshot; se restaura al rebobinar
+    /// para que el clima no siga avanzando mientras el reloj va hacia atrás.
+    pub weather: i16,
     pub tick: u64,
     pub world: Arc<WorldPhysics>,
 }
