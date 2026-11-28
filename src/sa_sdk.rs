@@ -440,6 +440,47 @@ pub fn handle_velocity(handle: EntityHandle) -> [f32; 3] {
     entity_velocity(handle.ptr as *mut c_void)
 }
 
+/// `true` si el slot sigue asignado y todavía contiene el mismo modelo.
+pub fn handle_alive(handle: EntityHandle) -> bool {
+    live_entity_models()
+        .get(&handle.ptr)
+        .map(|model| *model == handle.model)
+        .unwrap_or(false)
+}
+
+/// Busca una entidad viva por modelo y posición aproximada. Se usa después de
+/// restaurar un snapshot para reenlazar los handles del demo con la entidad
+/// que el motor ya recolocó, en vez de crear una segunda copia.
+pub fn find_entity_by_model_near(
+    kind: EntityKind,
+    model: i32,
+    pos: [f32; 3],
+    tolerance: f32,
+) -> Option<EntityHandle> {
+    let (get_pool, stride) = match kind {
+        EntityKind::Vehicle => (ADDR_GET_VEHICLE_POOL, VEHICLE_POOL_STRIDE),
+        EntityKind::Ped => (ADDR_GET_PED_POOL, PED_POOL_STRIDE),
+    };
+    let tol2 = tolerance.max(0.0) * tolerance.max(0.0);
+    unsafe {
+        for ptr in pool_slots(get_pool, stride) {
+            if (ptr.add(0x22) as *const u16).read_unaligned() as i32 != model {
+                continue;
+            }
+            let p = entity_position(ptr as *mut c_void);
+            let d = [p[0] - pos[0], p[1] - pos[1], p[2] - pos[2]];
+            if d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= tol2 {
+                return Some(EntityHandle {
+                    ptr: ptr as usize,
+                    kind,
+                    model,
+                });
+            }
+        }
+    }
+    None
+}
+
 // ---------------------------------------------------------------------------
 // Captura/restauración de la física del mundo (vehículos y peds)
 // ---------------------------------------------------------------------------
