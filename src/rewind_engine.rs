@@ -53,7 +53,10 @@ impl RewindEngine {
     pub const INTERVAL: f32 = 0.05; // 50 ms
     pub const WINDOW: f32 = 15.0;   // 15 s
     pub const CAPACITY: usize = (Self::WINDOW / Self::INTERVAL) as usize; // 300
-    pub const REWIND_SPEED: f32 = 5.0;
+    /// Game seconds rewound per real second. 3.0 means the whole 15 s window
+    /// takes 5 s real time, slow enough to watch traffic move backwards
+    /// instead of looking like an instant teleport.
+    pub const REWIND_SPEED: f32 = 3.0;
 
     pub fn new() -> Self {
         Self {
