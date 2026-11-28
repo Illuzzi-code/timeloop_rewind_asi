@@ -147,6 +147,15 @@ pub const ADDR_FONT_PRINT_STRING: usize = 0x71A700; // void CFont::PrintString(f
 pub const ADDR_CAMERA_FADE: usize = 0x50AC20; // void CCamera::Fade(float, short)
 pub const ADDR_THE_CAMERA: usize = 0xB6F028; // CCamera TheCamera
 
+// CDraw::Fade* (gta-reversed/source/game_sa/Draw.h). `DoFade()` dibuja un
+// rectangulo a pantalla completa con estos valores justo antes del render.
+// Escribirlos despues de `CGame::Process` (donde corre nuestro detour) permite
+// teñir la pantalla sin tocar la cola de CFont ni llamar a InitPerFrame.
+pub const ADDR_FADE_RED: usize = 0xC3EFA8;
+pub const ADDR_FADE_GREEN: usize = 0xC3EFA9;
+pub const ADDR_FADE_BLUE: usize = 0xC3EFAA;
+pub const ADDR_FADE_VALUE: usize = 0xC3EFAB;
+
 // CClock (gta-reversed/source/game_sa/Clock.h)
 pub const ADDR_CLOCK_SECONDS: usize = 0xB70150; // uint16
 pub const ADDR_CLOCK_MINUTES: usize = 0xB70152; // uint8
@@ -882,6 +891,27 @@ pub fn set_weather(kind: i16) {
         *(ADDR_WEATHER_NEW as *mut i16) = kind;
         *(ADDR_WEATHER_OLD as *mut i16) = kind;
     }
+}
+
+/// Tipo de clima actualmente activo, para guardarlo en cada snapshot.
+pub fn current_weather() -> i16 {
+    unsafe { *(ADDR_WEATHER_NEW as *const i16) }
+}
+
+/// Tiñe toda la pantalla durante el rebobinado. `alpha = 0` la quita.
+/// Se escribe después de `CGame::Process`, por lo que `CDraw::DoFade()` lo
+/// dibuja en el render de este mismo frame sin necesidad de `CCamera::Fade`.
+pub fn set_screen_tint(r: u8, g: u8, b: u8, alpha: u8) {
+    unsafe {
+        *(ADDR_FADE_RED as *mut u8) = r;
+        *(ADDR_FADE_GREEN as *mut u8) = g;
+        *(ADDR_FADE_BLUE as *mut u8) = b;
+        *(ADDR_FADE_VALUE as *mut u8) = alpha;
+    }
+}
+
+pub fn clear_screen_tint() {
+    set_screen_tint(0, 0, 0, 0);
 }
 
 pub fn set_text_scale(w: f32, h: f32) {
