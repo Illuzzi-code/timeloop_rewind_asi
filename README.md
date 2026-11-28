@@ -22,7 +22,7 @@ pruebas, `vorbisFile.dll` = Silent ASI loader).
 
 | Tecla | Acción |
 | --- | --- |
-| `R` (pulsar) | Activa una ráfaga de rebobinado de hasta `15 s` de juego a velocidad `5x` (≈3 s reales). Mantenerla continúa mientras quede buffer. |
+| `R` (pulsar) | Activa una ráfaga de rebobinado de hasta `15 s` de juego a velocidad `3x` (≈5 s reales). La pantalla se tiñe de cian pulsante mientras se ve el mundo retroceder. Mantenerla continúa mientras quede buffer. |
 | `F9` (toque) | Alterna el overlay del HUD. |
 | `F9` (mantener) | Cicla `time_scale` x1 / x10 / x30. |
 | `F10` | Fuerza el reinicio del ciclo con fade, limpieza y teleport al spawn. |
@@ -36,11 +36,14 @@ que el reloj y los eventos están congelados mientras se restaura la física.
 Cada `50 ms` se guarda un snapshot (300 instantes = 15 s). Cada snapshot
 incluye:
 
-- Jugador: posición, velocidad y salud.
-- **Todos los vehículos y peds asignados en los pools del juego**: posición
+- Jugador: posición, velocidad, salud y clima activo.
+- **Vehículos, peds y objetos asignados en los pools del juego**: posición
   efectiva y `m_placement`, heading, base completa de la matrix (rotación real),
   velocidad lineal, velocidad angular, velocidades de fricción, fuerzas, torque
-  y salud.
+  y salud (vehículos/peds). Los objetos incluyen los `CProjectile` en vuelo.
+- **Explosiones activas** (`CExplosion[16]`) y **proyectiles** (`gaProjectileInfo[32]`):
+  tipo, posición, radios, tiempos de expiración/creación, contador activo y
+  última posición.
 - Estado del scheduler y del demo: reloj, flags de entrega/contacto y handles
   del vehículo y NPC del evento.
 
@@ -49,6 +52,13 @@ restaura el mundo completo, se reescribe el reloj con `LoopManager::rewind_to`
 y se recoloca el scheduler con `ScheduleEngine::seek`, de modo que un coche que
 el demo estaba moviendo hacia la entrega retrocede con él.
 
+Durante la ráfaga la pantalla se tiñe de cian pulsante (escrito directamente en
+`CDraw::FadeRed/Green/Blue/Value`, después del `CGame::Process` original) y el
+clima se reescribe con el del snapshot. Así el gesto se percibe como un
+rebobinado y no como una carga de partida. `REWIND_SPEED = 3.0`: los 15 s de
+historia tardan ~5 s reales en reproducirse, tiempo suficiente para ver el
+tráfico moverse hacia atrás.
+
 Detalles de alcance:
 
 - Las entidades que siguen vivas se restauran en su mismo slot.
@@ -56,14 +66,23 @@ Detalles de alcance:
   y estaban a menos de `150 m` del jugador.
 - Los peds que desaparecieron **no** se recrean, para no alterar la población
   aleatoria del juego.
+- Los objetos del `CObjectPool` (incluidos los `CProjectile` en vuelo) se
+  rebobinan en su slot original, pero no se recrean si ya fueron borrados.
+- Las explosiones activas recuperan posición, radio, contador y timers. Sus
+  punteros `creator/victim` se dejan a null al restaurar para no desreferenciar
+  una entidad ya eliminada.
 - Los handles del demo se reenlazan con la entidad restaurada; si ya no existe
   se busca por modelo y posición antes de spawnear una copia.
-- **No se rebobinan** proyectiles, explosiones, objetos del mundo, daño de
-  puertas/ruedas ni estados internos de IA/tasks. Esa es la frontera actual del
-  sistema.
+- **No se rebobinan** el daño de puertas/ruedas, los estados internos de
+  IA/tasks ni los streams. Ésa es la frontera actual del sistema.
 
 `timeloop_status.log` registra `REWIND INICIO` y `REWIND FIN` con el instante,
-el número de entidades del snapshot y cuántas se restauraron/recrearon.
+el número de entidades del snapshot, cuántas se restauraron/recrearon, cuántas
+explosiones/balas se rebobinaron y la posición del jugador antes/después. Si al
+pulsar `R` aparece Grove Street, comprueba ese par de posiciones: significa que
+el snapshot más antiguo del buffer ya estaba en Grove Street, no que el plugin
+haya ejecutado un teleport al spawn (`DEFAULT_SPAWN`). El teleport al spawn sólo
+ocurre en el reinicio del ciclo (vencimiento, muerte o `F10`).
 
 ## Compilación e instalación
 
@@ -77,8 +96,8 @@ Copy-Item target\i686-pc-windows-msvc\release\timeloop_rewind_asi.dll `
           "D:\Grand Theft Auto San Andreas\timeloop_rewind_asi.asi"
 ```
 
-La etiqueta del build actual es `v5-pedtype-fix` y aparece en
-`timeloop_status.log` como `Engine iniciado [v5-pedtype-fix] | ...`.
+La etiqueta del build actual es `v7-effects-rewind` y aparece en
+`timeloop_status.log` como `Engine iniciado [v7-effects-rewind] | ...`.
 
 `timeloop_save.json` se crea en el directorio de trabajo del juego, junto a
 `gta_sa.exe`. Las direcciones son exclusivas de GTA SA **1.0 US x86**; no
@@ -86,9 +105,8 @@ requiere Steam DRM parcheado.
 
 ## Estado
 
-El build `v5-pedtype-fix` compila, pasa los tests y está copiado en
-`D:\Grand Theft Auto San Andreas\timeloop_rewind_asi.asi`. Corrige el crash a
-los 20 s en `CPopulation::AddPed+0x2d1` causado por pasar `PED_TYPE_PLAYER2 (1)`
-en vez de `PED_TYPE_CIVMALE (4)`. La verificación dentro del juego de este
-build concreto está pendiente; el diagnóstico detallado está en
-[PROGRESS.md](PROGRESS.md).
+El build `v7-effects-rewind` compila, pasa los tests y está copiado en
+`D:\Grand Theft Auto San Andreas\timeloop_rewind_asi.asi`. Incluye el fix del
+`ePedType` de `v5`, el rebobinado visible de `v6` (tinte cian, clima y velocidad
+3x) y el rebobinado de objetos, explosiones y proyectiles de `v7`. El diagnóstico
+del crash del NPC está en [PROGRESS.md](PROGRESS.md).
