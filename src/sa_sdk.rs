@@ -164,7 +164,12 @@ pub const STREAMING_KEEP_IN_MEMORY: i32 = 0x8;
 pub const STREAMING_MISSION_FLAGS: i32 = STREAMING_MISSION_REQUIRED | STREAMING_KEEP_IN_MEMORY;
 
 // Tipos de entidad usados por el demo (gta-reversed: ePedType / eVehicleCreatedBy)
-pub const PED_TYPE_CIVMALE: u32 = 1;
+//
+// ePedType: PLAYER1=0, PLAYER2=1, PLAYER_NETWORK=2, PLAYER_UNUSED=3,
+// CIVMALE=4, CIVFEMALE=5, COP=6 ... Usar 1 (PLAYER2) hace que AddPed no
+// construya ningun ped y luego llame a `ped->SetPosn` sobre NULL, que es el
+// access violation en 0x6129E1 (+0x2d1) leyendo [0x14].
+pub const PED_TYPE_CIVMALE: u32 = 4;
 pub const VEHICLE_CREATED_BY_MISSION: u32 = 2;
 pub const MODEL_INFERNUS: i32 = 401;
 pub const MODEL_MALE01: i32 = 7;
