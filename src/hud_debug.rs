@@ -16,6 +16,8 @@ pub struct HudSnapshot {
     pub state: &'static str,
     pub scale: f32,
     pub cycle: u32,
+    /// Segundos de historia disponible (0.0 .. 15.0).
+    pub buffer_sec: f32,
 }
 
 pub struct HudDebug {
@@ -122,11 +124,12 @@ impl HudDebug {
             18.0,
             18.0,
             &format!(
-                "TIMELOOP C{} {} {} x{}",
+                "TIMELOOP C{} {} {} x{} B{:.1}",
                 snap.cycle,
                 snap.clock,
                 snap.state,
-                snap.scale as u32
+                snap.scale as u32,
+                snap.buffer_sec.min(15.0)
             ),
         );
     }

@@ -28,7 +28,7 @@ use winapi::um::winuser::{VK_F10, VK_F9};
 const VK_R: i32 = 0x52;
 
 /// Etiqueta visible en `timeloop_status.log` para confirmar qué build cargó.
-const BUILD_TAG: &str = "v3-hud-pixel-spawn-seguro";
+const BUILD_TAG: &str = "v4-physics-rewind";
 
 static ENGINE: OnceLock<Mutex<Engine>> = OnceLock::new();
 static ORIGINAL_PROCESS: AtomicUsize = AtomicUsize::new(0);
@@ -73,6 +73,7 @@ struct Engine {
     tick_counter: u64,
     prev_r: bool,
     rewind_auto_remaining: f32,
+    rewind_logged: bool,
 }
 
 impl Engine {
@@ -111,6 +112,7 @@ impl Engine {
             tick_counter: 0,
             prev_r: false,
             rewind_auto_remaining: 0.0,
+            rewind_logged: false,
         };
 
         // No se toca `CClock::ms_nMillisecondsPerGameMinute`: el reloj se
@@ -163,6 +165,8 @@ impl Engine {
         sdk::set_game_clock(14, 0, 0);
         self.schedule.reset();
         self.rewind.clear();
+        self.rewind_auto_remaining = 0.0;
+        self.rewind_logged = false;
         let cycle = self.knowledge.next_cycle();
         self.fade.pending = false;
         self.set_action(format!("Ciclo {} comienza en el spawn", cycle));
@@ -331,6 +335,20 @@ impl Engine {
             // esto el coche del demo seguiría avanzando hacia la entrega.
             self.loop_manager.rewind_to(old.clock_sec);
             self.schedule.seek(old.clock_sec);
+            if !self.rewind_logged {
+                sdk::status_log(&format!(
+                    "REWIND INICIO | t={:.1}s | snapshot {} entidades | restauradas {} | recreadas {}",
+                    old.clock_sec,
+                    old.world.len(),
+                    restore.restored,
+                    restore.respawned
+                ));
+                self.hud.log(format!(
+                    "REWIND INICIO | {} entidades",
+                    restore.restored
+                ));
+                self.rewind_logged = true;
+            }
             self.set_action(format!(
                 "Rebobinando t{} | {} entidades",
                 old.tick, restore.restored
@@ -343,6 +361,14 @@ impl Engine {
             self.rewind_auto_remaining = (self.rewind_auto_remaining - dt).max(0.0);
         }
         let rewind_active = rewound || self.rewind.is_active();
+        if !rewind_active && self.rewind_logged {
+            sdk::status_log(&format!(
+                "REWIND FIN | reloj {:.1}s | buffer restante {:.1}s",
+                self.loop_manager.elapsed(),
+                self.rewind.buffered_seconds()
+            ));
+            self.rewind_logged = false;
+        }
 
         self.loop_manager.set_frozen(rewind_active);
         let expired = if rewind_active {
@@ -384,6 +410,7 @@ impl Engine {
             state,
             scale: self.loop_manager.time_scale(),
             cycle: self.loop_manager.cycle(),
+            buffer_sec: self.rewind.buffered_seconds(),
         };
         self.hud.draw(&hud_snapshot);
     }
