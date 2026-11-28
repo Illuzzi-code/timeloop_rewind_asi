@@ -132,8 +132,10 @@ pub const ADDR_CPOPULATION_REMOVE_PED: usize = 0x610F20; // void CPopulation::Re
 // y `imul ..., 0x7C4` en CPedPool::GetAtRef (0x404910).
 pub const ADDR_GET_VEHICLE_POOL: usize = 0x404560;
 pub const ADDR_GET_PED_POOL: usize = 0x404550;
+pub const ADDR_GET_OBJECT_POOL: usize = 0x404570; // CObjectPool* GetObjectPool()
 pub const VEHICLE_POOL_STRIDE: usize = 0xA18;
 pub const PED_POOL_STRIDE: usize = 0x7C4;
+pub const OBJECT_POOL_STRIDE: usize = 0x17C; // sizeof(CObject), gta-reversed
 
 // Offsets de física (CEntity 0x38, CPhysical 0x138, CVehicle 0x5A0, CPed 0x79C).
 pub const OFF_HEALTH_VEHICLE: usize = 0x4C0;
@@ -422,6 +424,7 @@ pub enum EntityKind {
     #[default]
     Vehicle,
     Ped,
+    Object,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -474,6 +477,7 @@ pub fn find_entity_by_model_near(
     let (get_pool, stride) = match kind {
         EntityKind::Vehicle => (ADDR_GET_VEHICLE_POOL, VEHICLE_POOL_STRIDE),
         EntityKind::Ped => (ADDR_GET_PED_POOL, PED_POOL_STRIDE),
+        EntityKind::Object => (ADDR_GET_OBJECT_POOL, OBJECT_POOL_STRIDE),
     };
     let tol2 = tolerance.max(0.0) * tolerance.max(0.0);
     unsafe {
@@ -536,9 +540,11 @@ unsafe fn read_entity(ptr: *mut u8, kind: EntityKind) -> EntityPhysics {
             (matrix.add(0x20) as *const [f32; 3]).read_unaligned(),
         )
     };
-    let health_off = match kind {
-        EntityKind::Vehicle => OFF_HEALTH_VEHICLE,
-        EntityKind::Ped => OFF_HEALTH_PED,
+    let health = match kind {
+        EntityKind::Vehicle => (ptr.add(OFF_HEALTH_VEHICLE) as *const f32).read_unaligned(),
+        EntityKind::Ped => (ptr.add(OFF_HEALTH_PED) as *const f32).read_unaligned(),
+        // CObject no expone una vida comparable en el offsets que usamos.
+        EntityKind::Object => 0.0,
     };
     EntityPhysics {
         ptr: ptr as usize,
@@ -556,7 +562,7 @@ unsafe fn read_entity(ptr: *mut u8, kind: EntityKind) -> EntityPhysics {
         friction_turn: (ptr.add(0x68) as *const [f32; 3]).read_unaligned(),
         force: (ptr.add(0x74) as *const [f32; 3]).read_unaligned(),
         torque: (ptr.add(0x80) as *const [f32; 3]).read_unaligned(),
-        health: (ptr.add(health_off) as *const f32).read_unaligned(),
+        health,
     }
 }
 
@@ -574,6 +580,13 @@ pub fn capture_world_physics() -> Vec<EntityPhysics> {
                 out.push(read_entity(ptr, EntityKind::Ped));
             }
         }
+        // Los proyectiles son CObject del object pool; capturarlos aquí hace
+        // que una bala en vuelo también retroceda si sigue viva en el slot.
+        for ptr in pool_slots(ADDR_GET_OBJECT_POOL, OBJECT_POOL_STRIDE) {
+            if !(ptr as *const *const usize).read_unaligned().is_null() {
+                out.push(read_entity(ptr, EntityKind::Object));
+            }
+        }
     }
     out
 }
@@ -586,6 +599,7 @@ pub fn live_entity_models() -> std::collections::HashMap<usize, i32> {
         for (addr, stride) in [
             (ADDR_GET_VEHICLE_POOL, VEHICLE_POOL_STRIDE),
             (ADDR_GET_PED_POOL, PED_POOL_STRIDE),
+            (ADDR_GET_OBJECT_POOL, OBJECT_POOL_STRIDE),
         ] {
             for ptr in pool_slots(addr, stride) {
                 let model = (ptr.add(0x22) as *const u16).read_unaligned() as i32;
@@ -623,11 +637,15 @@ pub fn restore_entity_physics(e: &EntityPhysics) {
         (ptr.add(0x68) as *mut [f32; 3]).write_unaligned(e.friction_turn);
         (ptr.add(0x74) as *mut [f32; 3]).write_unaligned(e.force);
         (ptr.add(0x80) as *mut [f32; 3]).write_unaligned(e.torque);
-        let health_off = match e.kind {
-            EntityKind::Vehicle => OFF_HEALTH_VEHICLE,
-            EntityKind::Ped => OFF_HEALTH_PED,
-        };
-        (ptr.add(health_off) as *mut f32).write_unaligned(e.health);
+        match e.kind {
+            EntityKind::Vehicle => {
+                (ptr.add(OFF_HEALTH_VEHICLE) as *mut f32).write_unaligned(e.health)
+            }
+            EntityKind::Ped => {
+                (ptr.add(OFF_HEALTH_PED) as *mut f32).write_unaligned(e.health)
+            }
+            EntityKind::Object => {}
+        }
     }
 }
 
@@ -860,7 +878,7 @@ pub fn delete_entity(handle: EntityHandle) {
         // Para vehículos: sacarlos del mundo y llamar al destructor virtual
         // (slot 0 de la vtable = scalar deleting destructor, flags=1 → libera
         // el slot del pool). Igual que `CWorld::Remove(veh); delete veh;`.
-        EntityKind::Vehicle => {
+        EntityKind::Vehicle | EntityKind::Object => {
             let ptr = handle.ptr as *mut c_void;
             world_remove(ptr);
             unsafe {

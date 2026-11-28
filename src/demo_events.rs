@@ -289,6 +289,9 @@ fn rebind_entity(
         let spawned = match kind {
             sdk::EntityKind::Vehicle => sdk::spawn_vehicle(snap.model, snap.position),
             sdk::EntityKind::Ped => sdk::spawn_ped(snap.model, snap.position),
+            // Los objetos/proyectiles no se recrean: sólo se rebobinan si el
+            // slot original sigue vivo.
+            sdk::EntityKind::Object => None,
         };
         if let Some(handle) = spawned {
             sdk::handle_set_position(handle, snap.position);
