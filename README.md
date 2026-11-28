@@ -77,8 +77,8 @@ Copy-Item target\i686-pc-windows-msvc\release\timeloop_rewind_asi.dll `
           "D:\Grand Theft Auto San Andreas\timeloop_rewind_asi.asi"
 ```
 
-La etiqueta del build actual es `v4-physics-rewind` y aparece en
-`timeloop_status.log` como `Engine iniciado [v4-physics-rewind] | ...`.
+La etiqueta del build actual es `v5-pedtype-fix` y aparece en
+`timeloop_status.log` como `Engine iniciado [v5-pedtype-fix] | ...`.
 
 `timeloop_save.json` se crea en el directorio de trabajo del juego, junto a
 `gta_sa.exe`. Las direcciones son exclusivas de GTA SA **1.0 US x86**; no
@@ -86,7 +86,9 @@ requiere Steam DRM parcheado.
 
 ## Estado
 
-El build `v4-physics-rewind` compila, pasa los tests y está copiado en
-`D:\Grand Theft Auto San Andreas\timeloop_rewind_asi.asi`. La verificación
-dentro del juego de este build concreto está pendiente; el diagnóstico de
-crashes previos y el detalle de cambios están en [PROGRESS.md](PROGRESS.md).
+El build `v5-pedtype-fix` compila, pasa los tests y está copiado en
+`D:\Grand Theft Auto San Andreas\timeloop_rewind_asi.asi`. Corrige el crash a
+los 20 s en `CPopulation::AddPed+0x2d1` causado por pasar `PED_TYPE_PLAYER2 (1)`
+en vez de `PED_TYPE_CIVMALE (4)`. La verificación dentro del juego de este
+build concreto está pendiente; el diagnóstico detallado está en
+[PROGRESS.md](PROGRESS.md).
