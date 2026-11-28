@@ -1,6 +1,6 @@
 # Progreso de estabilización
 
-## Estado actual (`v5-pedtype-fix`)
+## Estado actual (`v7-effects-rewind`)
 
 El plugin compila para `i686-pc-windows-msvc`, pasa los tests del buffer de
 rebobinado y el DLL resultante está copiado en:
@@ -12,13 +12,53 @@ D:\Grand Theft Auto San Andreas\timeloop_rewind_asi.asi
 La etiqueta del build se escribe al arrancar en `timeloop_status.log`:
 
 ```text
-Engine iniciado [v5-pedtype-fix] | pistas guardadas: N
+Engine iniciado [v7-effects-rewind] | pistas guardadas: N
 Primer tick del motor OK | reloj 00:00 / 30:00
 ```
 
-La verificación **dentro del juego** de este build concreto sigue pendiente. El
-build anterior (`v4`) ya había resuelto el crash de `CGame::Process` a los
-5/10 s y el del buffer de fuentes; `v5` corrige el crash del NPC a los 20 s.
+`v4` resolvió el crash de `CGame::Process` a los 5/10 s y el del buffer de
+fuentes; `v5` corrigió el crash del NPC a los 20 s (confirmado en partida:
+`clue_puerto_codigo` se desbloqueó a los `20.009691 s`). `v6` hace visible el
+rebobinado y `v7` amplía el rebobinado a objetos, explosiones y proyectiles.
+La verificación **dentro del juego** de `v6`/`v7` sigue pendiente.
+
+## Cambios de los builds v6 y v7: que `R` parezca un rebobinado
+
+El jugador reportó que `R` lo mandaba a Grove Street y que el clima cambiaba.
+Tres causas distintas, todas corregidas:
+
+1. **Apariencia de carga de partida.** A `REWIND_SPEED = 5.0` los 15 s de
+   historia se reproducían en 3 s reales: un salto demasiado rápido para ver
+   el tráfico retroceder. Bajado a `3.0` (≈5 s reales).
+2. **Sin feedback visual.** Ahora `sa_sdk::set_screen_tint` escribe cian
+   pulsante en `CDraw::FadeRed/Green/Blue/Value` (`0xC3EFA8..0xC3EFAB`) justo
+   después del `CGame::Process` original, así que `CDraw::DoFade()` lo dibuja en
+   el render de ese mismo frame. No se usa `CCamera::Fade` porque llega a alpha
+   255 y taparía la escena. `tint_active` evita borrar un fundido del juego.
+3. **Clima.** `Snapshot` guarda `CWeather::New` y el rewind lo restaura con
+   `set_weather`, para que el clima no siga avanzando mientras el reloj va
+   hacia atrás.
+
+Grove Street en sí **no es un bug del rewind**: `spawn_pos` se captura al
+arrancar y vale `[2490.0, -1662.0, 13.3]`. Si el jugador estuvo en Grove en los
+últimos 15 s, el snapshot más antiguo devuelve ahí. El log ahora incluye
+`pos antes -> pos del snapshot` en `REWIND INICIO` y `pos final` en `REWIND FIN`
+para distinguirlo de un teleport. El teleport al spawn ocurre sólo al vencer el
+reloj, morir o pulsar `F10`.
+
+Además, el snapshot global incorpora:
+
+- `CObjectPool` (`GetObjectPool` `0x404570`, stride `0x17C`), donde viven los
+  `CProjectile` en vuelo. Se restauran en su slot; no se recrean si ya murieron.
+- `CExplosion::aExplosions` (`0xC88950`, 16 × `0x7C`): tipo, posición, radio,
+  propagación, expiración, creación, contador activo, sonido, partículas,
+  distancia visible, `groundZ`, fuel y timers. `creator/victim` se ponen a null
+  al restaurar para no desreferenciar entidades borradas.
+- `gaProjectileInfo` (`0xC891A8`, 32 × `0x24`) y `ms_apProjectile` (`0xC89110`):
+  arma, tiempo de destrucción, flag activo y última posición. Sólo se restauran
+  si su `CProjectile*` sigue vivo en el pool.
+
+Todas esas direcciones y strides se verificaron contra `gta-reversed`.
 
 ## Cambio del build v5: crash de `CPopulation::AddPed` a los 20 s
 
@@ -101,10 +141,11 @@ llamada mantiene `makeWander = false`, igual que el ejemplo de
 
 ## Frontera actual del rebobinado
 
-Se rebobinan jugador, vehículos y peds. **No** se rebobinan proyectiles,
-explosiones, objetos del mundo, daño de puertas/ruedas, tareas de IA ni el
-estado de los streams. Los peds borrados no vuelven a aparecer para no alterar
-la población aleatoria. Esa es la limitación deliberada de esta versión.
+Se rebobinan jugador, clima, vehículos, peds, objetos/proyectiles en vuelo y
+explosiones activas. **No** se rebobinan el daño de puertas/ruedas, las tareas
+internas de IA, los peds borrados (para no alterar la población aleatoria), los
+objetos ya destruidos ni el estado de los streams. Los efectos efímeros que ya
+desaparecieron no se recrean: sólo vuelven al pasado si su slot sigue vivo.
 
 ## Comandos exactos
 
@@ -124,8 +165,8 @@ D:\Grand Theft Auto San Andreas\timeloop_status.log
 D:\Grand Theft Auto San Andreas\timeloop_save.json
 ```
 
-La prueba pendiente es confirmar en partida que el NPC aparece al llegar a
-20 s, que se desbloquea `clue_puerto_codigo`, que `R` retrocede también el
-tráfico y que el HUD con `B<s>` no vuelve a provocar el crash del buffer de
-fuentes. Si aparece un crash nuevo, el próximo paso es revisar la cola de
-`CFont` antes de tocar los pools.
+El NPC y `clue_puerto_codigo` ya están confirmados en partida. La prueba
+pendiente de `v7` es confirmar que `R` muestra el tinte cian, que el tráfico y
+las explosiones retroceden a 3x y que no aparece un crash nuevo al restaurar
+efectos. Si aparece uno, revisar primero `REWIND INICIO` (posiciones y conteo
+de explosiones/balas) y después la cola de `CFont` antes de tocar los pools.
