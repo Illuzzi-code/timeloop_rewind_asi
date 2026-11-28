@@ -296,6 +296,8 @@ impl Engine {
             player_health: health,
             vehicle: self.demo.vehicle_snapshot(),
             npc: self.demo.npc_snapshot(),
+            vehicle_delivered: self.demo.vehicle_delivered(),
+            npc_contacted: self.demo.npc_contacted(),
             clock_sec: self.loop_manager.elapsed(),
             tick: self.tick_counter,
         };

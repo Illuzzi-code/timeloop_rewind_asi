@@ -259,6 +259,14 @@ impl DemoEvents {
     pub fn npc_alive(&self) -> bool {
         self.npc.map(|h| !h.is_null()).unwrap_or(false)
     }
+
+    pub fn vehicle_delivered(&self) -> bool {
+        self.vehicle_delivered
+    }
+
+    pub fn npc_contacted(&self) -> bool {
+        self.npc_contacted
+    }
 }
 
 fn distance_squared(a: [f32; 3], b: [f32; 3]) -> f32 {
